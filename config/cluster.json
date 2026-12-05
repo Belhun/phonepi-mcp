@@ -1,0 +1,27 @@
+{
+  "servers": [
+    {
+      "id": "hp",
+      "name": "HP",
+      "tailscaleName": "hp1.tailcbcc46.ts.net",
+      "tailscaleIp": "100.108.138.113",
+      "httpPort": 11043,
+      "wsPort": 11041
+    },
+    {
+      "id": "dell",
+      "name": "Dell",
+      "tailscaleName": "dell-mini-pc.tailcbcc46.ts.net",
+      "tailscaleIp": "100.79.4.36",
+      "httpPort": 11043,
+      "wsPort": 11041
+    },
+    {
+      "id": "box",
+      "name": "Box",
+      "tailscaleName": "grokbot-box.tailcbcc46.ts.net",
+      "httpPort": 11045,
+      "wsPort": 11041
+    }
+  ]
+}

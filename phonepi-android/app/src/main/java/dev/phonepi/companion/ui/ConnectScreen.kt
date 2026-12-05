@@ -38,16 +38,20 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.phonepi.companion.connection.ActiveServer
 import dev.phonepi.companion.connection.AllowedHost
+import dev.phonepi.companion.connection.ClusterStatus
 import dev.phonepi.companion.connection.ConnectionController
 import dev.phonepi.companion.connection.ConnectionPrefs
 import dev.phonepi.companion.connection.ConnectionService
 import dev.phonepi.companion.connection.DisallowedPhonePiHostException
 import dev.phonepi.companion.connection.LinkTokenNotOnTailnetException
 import dev.phonepi.companion.connection.ServerList
+import dev.phonepi.companion.connection.ServerLiveStatus
 import dev.phonepi.companion.connection.ServerPrefs
 import dev.phonepi.companion.connection.SetupBus
 import dev.phonepi.companion.connection.SetupRequest
 import dev.phonepi.companion.connection.statusLabel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.phonepi.companion.log.ActivityLog
 import dev.phonepi.companion.privacy.PhonePiQuiet
 import dev.phonepi.companion.privacy.SharingMaster
@@ -71,6 +75,7 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
     }
     val active by ActiveServer.info.collectAsState()
     var serverSnap by remember { mutableStateOf(ServerPrefs.load(context.applicationContext)) }
+    var liveStatus by remember { mutableStateOf<List<ServerLiveStatus>>(emptyList()) }
     var sharingStopped by remember { mutableStateOf(SharingMaster.allPaused(context.applicationContext)) }
     var quietOn by remember { mutableStateOf(PhonePiQuiet.isActive(context.applicationContext)) }
     var pendingSetup by remember { mutableStateOf<SetupRequest?>(null) }
@@ -163,6 +168,15 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
         startLink()
     }
 
+    LaunchedEffect(serverSnap.servers) {
+        val list = serverSnap.servers
+        if (list.isEmpty()) {
+            liveStatus = emptyList()
+            return@LaunchedEffect
+        }
+        liveStatus = withContext(Dispatchers.IO) { ClusterStatus.probeAll(list) }
+    }
+
     LaunchedEffect(setup) {
         val request = setup ?: return@LaunchedEffect
         val target = request.target
@@ -202,14 +216,21 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            val textingOwnerId = liveStatus.firstOrNull { it.textingOwner != null }?.textingOwner
+            val textingOwnerName = textingOwnerId?.let { id ->
+                serverSnap.servers.firstOrNull { it.id == id }?.name ?: id
+            }
             val activeLine = active?.let { a ->
-                val role = if (a.isPrimary) "primary" else "fallback"
+                val role = ServerList.roleLabel(serverSnap.servers, serverSnap.servers.firstOrNull {
+                    it.name == a.name || it.host == a.host
+                }?.id ?: "")
                 val mode = when {
                     a.pinned -> "manual"
                     a.autoFailover -> "auto-failover on"
                     else -> "auto-failover off"
                 }
-                "Server: ${a.name} ($role) · $mode"
+                val texting = if (textingOwnerName != null) " · texting $textingOwnerName" else ""
+                "Server: ${a.name} ($role) · $mode$texting"
             } ?: "Server: not connected"
             Text(activeLine, style = MaterialTheme.typography.bodyLarge)
 
@@ -231,9 +252,22 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
                     }
                 }
                 for (server in ServerList.ordered(serverSnap.servers)) {
+                    val live = liveStatus.firstOrNull { it.id == server.id }
+                    val role = live?.role ?: ServerList.roleLabel(serverSnap.servers, server.id)
+                    val health = when {
+                        live == null -> "checking"
+                        live.healthy -> "up"
+                        else -> "down"
+                    }
+                    val phone = when (live?.phoneConnected) {
+                        true -> " · phone here"
+                        false -> ""
+                        null -> ""
+                    }
+                    val texting = if (live?.textingOwner == server.id) " · texting owner" else ""
                     Text(
-                        (if (server.primary) "★ " else "• ") + server.label() +
-                            if (server.primary) " — primary" else " — fallback",
+                        (if (server.primary) "★ " else "• ") +
+                            "${server.label()} — $role · $health$phone$texting",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -243,7 +277,7 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Automatic failover (primary first, fallback after ~15 s)",
+                        "Automatic failover (HP, then Dell, then box after ~15 s)",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
                     )
@@ -267,8 +301,9 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
             Text(
                 "Scan the Odysseus Settings → Phone QR, or paste the Tailscale host. " +
                     "Serve uses port 443. Connect saves the host to Servers and uses it (manual). " +
-                    "Tap Auto to go back to primary-first failover. " +
-                    "Disconnect keeps the saved servers; Forget saved host wipes them.",
+                    "Tap Auto for HP > Dell > box failover. Google Messages pairs one computer; " +
+                    "the texting owner is shown above. Disconnect keeps the saved servers; " +
+                    "Forget saved host wipes them.",
                 style = MaterialTheme.typography.bodySmall,
             )
 

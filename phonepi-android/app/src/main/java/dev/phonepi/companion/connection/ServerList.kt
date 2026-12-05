@@ -22,8 +22,10 @@ data class ServerEntry(
 
 object ServerList {
     const val HP_ID = "hp"
+    const val DELL_ID = "dell"
     const val BOX_ID = "box"
     const val HP_HOST = "hp1.tailcbcc46.ts.net"
+    const val DELL_HOST = "dell-mini-pc.tailcbcc46.ts.net"
     const val BOX_HOST = "grokbot-box.tailcbcc46.ts.net"
     const val SERVE_PORT = 443
 
@@ -40,8 +42,9 @@ object ServerList {
     }
 
     /**
-     * 0.3.2 → 0.3.3 seed. HP is primary; Box is the host the app already used
-     * (or the box Serve name when nothing usable was saved). Token carries over.
+     * 0.3.2 → 0.3.3 seed, extended in 0.3.8 with Dell.
+     * Failover order is HP (primary) > Dell (standby) > Box (fallback).
+     * Box is the host the app already used, or the box Serve name.
      */
     fun seed(last: ConnectionPrefs.Endpoint?): List<ServerEntry> {
         val token = last?.wsToken.orEmpty()
@@ -49,19 +52,45 @@ object ServerList {
         val usable = last != null &&
             lastHost.isNotBlank() &&
             !lastHost.equals(HP_HOST, ignoreCase = true) &&
+            !lastHost.equals(DELL_HOST, ignoreCase = true) &&
             lastHost != ConnectionPrefs.DEFAULT_HOST
         val boxHost = if (usable) lastHost else BOX_HOST
         val boxPort = if (usable) last!!.port else SERVE_PORT
         return listOf(
             ServerEntry(HP_ID, "HP", HP_HOST, SERVE_PORT, token, primary = true),
+            ServerEntry(DELL_ID, "Dell", DELL_HOST, SERVE_PORT, "", primary = false),
             ServerEntry(BOX_ID, "Box", boxHost, boxPort, token, primary = false),
         )
+    }
+
+    /** Insert Dell after HP when an older 2-server list is loaded. */
+    fun withDell(servers: List<ServerEntry>): List<ServerEntry> {
+        if (servers.any { it.id == DELL_ID || sameHost(it.host, DELL_HOST) }) return servers
+        val dell = ServerEntry(DELL_ID, "Dell", DELL_HOST, SERVE_PORT, "", primary = false)
+        val hpIdx = servers.indexOfFirst { it.id == HP_ID }
+        return if (hpIdx >= 0) {
+            servers.take(hpIdx + 1) + dell + servers.drop(hpIdx + 1)
+        } else {
+            listOf(dell) + servers
+        }
     }
 
     /** Primary first, then the rest in saved order. This is the failover order. */
     fun ordered(servers: List<ServerEntry>): List<ServerEntry> {
         val primary = servers.firstOrNull { it.primary } ?: servers.firstOrNull() ?: return emptyList()
         return listOf(primary) + servers.filter { it.id != primary.id }
+    }
+
+    /** HP is primary, last is fallback, anything between is standby. */
+    fun roleLabel(servers: List<ServerEntry>, id: String): String {
+        val list = ordered(servers)
+        val index = list.indexOfFirst { it.id == id }
+        return when {
+            index < 0 -> "unknown"
+            index == 0 -> "primary"
+            index == list.lastIndex -> "fallback"
+            else -> "standby"
+        }
     }
 
     fun sameHost(a: String, b: String): Boolean =
@@ -123,10 +152,6 @@ object ServerList {
             servers + entry
         }
         if (makePrimary) out = out.map { it.copy(primary = it.id == entry.id) }
-        // A token given explicitly also fills servers that never had one.
-        if (newToken.isNotEmpty()) {
-            out = out.map { if (it.token.isBlank()) it.copy(token = newToken) else it }
-        }
         return out to out.first { it.id == entry.id }
     }
 

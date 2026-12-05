@@ -7,16 +7,19 @@ export function createPhoneWebSocketServer(options: {
   port: number;
   host: string;
   verifyClient: (info: { req: IncomingMessage }) => boolean;
+  onHttp?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
 }): WebSocketServer {
   const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
-    void handleUpdateRequest(req, res).then((handled) => {
+    void (async () => {
+      if (options.onHttp && (await options.onHttp(req, res))) return;
+      const handled = await handleUpdateRequest(req, res);
       if (handled || res.headersSent) return;
       res.writeHead(404, {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
       });
       res.end("Not found");
-    }).catch((err) => {
+    })().catch((err) => {
       if (res.headersSent) return;
       res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
       res.end(

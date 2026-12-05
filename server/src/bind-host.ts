@@ -8,6 +8,7 @@ import { BlockList, isIP } from "node:net";
 export const DEFAULT_WS_HOST = "127.0.0.1";
 export const ALLOW_WIDE_BIND_ENV = "PHONEPI_ALLOW_WIDE_BIND";
 export const WS_HOST_ENV = "PHONEPI_WS_HOST";
+export const HTTP_BIND_ENV = "PHONEPI_HTTP_BIND";
 
 const TAILSCALE_V4 = new BlockList();
 TAILSCALE_V4.addSubnet("100.64.0.0", 10, "ipv4");
@@ -81,6 +82,36 @@ export function isTailscaleHost(host: string): boolean {
 
 export function isNarrowHost(host: string): boolean {
   return isLoopbackHost(host) || isTailscaleHost(host);
+}
+
+/**
+ * Loopback HTTP always listens on 127.0.0.1. Extra PHONEPI_HTTP_BIND hosts
+ * must be loopback or Tailscale. Public / LAN binds are refused unless
+ * PHONEPI_ALLOW_WIDE_BIND=1 (same rule as the phone WebSocket).
+ */
+export function resolveHttpBindHosts(
+  env: NodeJS.ProcessEnv = process.env,
+  log: (line: string) => void = console.error
+): string[] {
+  const hosts = [DEFAULT_WS_HOST];
+  const raw = env[HTTP_BIND_ENV]?.trim();
+  if (!raw) return hosts;
+  for (const part of raw.split(",")) {
+    const host = part.trim();
+    if (!host) continue;
+    try {
+      assertBindAllowed(host, env);
+    } catch (err) {
+      log(
+        `refusing ${HTTP_BIND_ENV} host ${host}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      continue;
+    }
+    if (!hosts.includes(host)) hosts.push(host);
+  }
+  return hosts;
 }
 
 function stripBrackets(host: string): string {

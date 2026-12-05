@@ -4,9 +4,11 @@ import {
   ALLOW_WIDE_BIND_ENV,
   BindHostError,
   DEFAULT_WS_HOST,
+  HTTP_BIND_ENV,
   isLoopbackHost,
   isNarrowHost,
   isTailscaleHost,
+  resolveHttpBindHosts,
   resolveWsHost,
 } from "../dist/bind-host.js";
 
@@ -57,6 +59,21 @@ test("--host wins over PHONEPI_WS_HOST", () => {
     resolveWsHost(["--host", "127.0.0.1"], { PHONEPI_WS_HOST: "0.0.0.0" }),
     "127.0.0.1"
   );
+});
+
+test("PHONEPI_HTTP_BIND keeps 127.0.0.1 and allows Tailscale only", () => {
+  const lines = [];
+  const log = (line) => lines.push(String(line));
+  assert.deepEqual(resolveHttpBindHosts({}, log), ["127.0.0.1"]);
+  assert.deepEqual(
+    resolveHttpBindHosts({ [HTTP_BIND_ENV]: "100.79.4.36" }, log),
+    ["127.0.0.1", "100.79.4.36"]
+  );
+  assert.deepEqual(
+    resolveHttpBindHosts({ [HTTP_BIND_ENV]: "0.0.0.0" }, log),
+    ["127.0.0.1"]
+  );
+  assert.match(lines.join("\n"), /PHONEPI_ALLOW_WIDE_BIND=1/);
 });
 
 test("wide bind with opt-in is accepted", () => {

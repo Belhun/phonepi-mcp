@@ -46,10 +46,21 @@ import {
   type ReadAuthState,
 } from "./read-auth.js";
 import {
+  DEFAULT_HTTP_HOSTS,
   guardLoopbackRequest,
   parseHttpHostAllowlist,
 } from "./http-guard.js";
 import { markPhoneToolResponse } from "./untrusted.js";
+import { isLoopbackHost, resolveHttpBindHosts } from "./bind-host.js";
+import {
+  ClusterHttpContext,
+  extraHttpHosts,
+  handleClusterRequest,
+  isClusterGetPath,
+  isClusterPath,
+  warnClusterSecrets,
+} from "./cluster-http.js";
+import { loadClusterConfig } from "./cluster-config.js";
 
 export const DEFAULT_HTTP_PORT = 11043;
 const LOOPBACK_HOST = "127.0.0.1";
@@ -74,6 +85,7 @@ export interface PhoneHttpBridge {
 
 export interface LoopbackHttpHandle {
   server: Server;
+  extraServers?: Server[];
   port: number;
 }
 
@@ -110,6 +122,8 @@ export interface StartLoopbackHttpOptions {
   env?: NodeJS.ProcessEnv;
   /** Phone WebSocket listen state. Health `ok` is false when this returns false. */
   wsListening?: () => boolean;
+  /** Three-server cluster status/control. Defaults to config on disk / built-in. */
+  cluster?: Partial<ClusterHttpContext> & { config?: ClusterHttpContext["config"] };
 }
 
 type ToolBody = {
@@ -148,15 +162,22 @@ export function resolveHttpPort(
 
 /**
  * Loopback HTTP API in the same process as the phone WebSocket.
- * Binds 127.0.0.1 only. If the port is taken, logs and returns null so the
- * MCP server keeps running.
+ * Always binds 127.0.0.1. Optional PHONEPI_HTTP_BIND adds Tailscale addresses.
+ * If the port is taken, logs and returns null so the MCP server keeps running.
  */
 export function startLoopbackHttp(
   options: StartLoopbackHttpOptions
 ): Promise<LoopbackHttpHandle | null> {
   const log = options.log ?? ((line: string) => console.error(line));
-  const server = http.createServer((req, res) => {
-    void handleRequest(req, res, server, options).catch((err) => {
+  const env = options.env ?? process.env;
+  warnClusterSecrets(env, log);
+  const handler = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    server: Server,
+    bindHost: string
+  ) => {
+    void handleRequest(req, res, server, options, bindHost).catch((err) => {
       log(
         `Local HTTP API error: ${
           err instanceof Error ? err.message : String(err)
@@ -166,7 +187,10 @@ export function startLoopbackHttp(
         sendJson(res, 500, { text: "Internal error", isError: true });
       }
     });
-  });
+  };
+  const server = http.createServer((req, res) =>
+    handler(req, res, server, LOOPBACK_HOST)
+  );
 
   return new Promise((resolve) => {
     const onError = (err: NodeJS.ErrnoException) => {
@@ -195,9 +219,16 @@ export function startLoopbackHttp(
         });
         const bound = boundPort(server, options.port);
         log(
-          `Local HTTP API listening on http://${LOOPBACK_HOST}:${bound} (read-only /api/tool, commands /api/command)`
+          `Local HTTP API listening on http://${LOOPBACK_HOST}:${bound} (read-only /api/tool, commands /api/command, cluster /api/status)`
         );
-        resolve({ server, port: bound });
+        const extraServers = listenExtraHttpBinds({
+          env,
+          port: bound,
+          ephemeral: options.port === 0,
+          log,
+          handler,
+        });
+        resolve({ server, extraServers, port: bound });
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -213,21 +244,50 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   server: Server,
-  options: StartLoopbackHttpOptions
+  options: StartLoopbackHttpOptions,
+  bindHost: string
 ): Promise<void> {
   const path = requestPath(req);
   const bound = boundPort(server, options.port);
+  const env = options.env ?? process.env;
+  const clusterCtx = clusterContextFrom(options);
+  const method = (req.method || "GET").toUpperCase();
+  const extraBind = bindHost !== LOOPBACK_HOST;
+  if (extraBind && !(isClusterGetPath(path) && (method === "GET" || method === "HEAD"))) {
+    sendJson(res, 404, { text: "Not found", isError: true });
+    return;
+  }
+  const allowlist = extraBind
+    ? extraHttpHosts(clusterCtx.config, [...DEFAULT_HTTP_HOSTS, bindHost])
+    : options.httpHosts ?? parseHttpHostAllowlist(env);
+  const isPublicHealth = path === "/api/health";
   const guard = guardLoopbackRequest(req, bound, {
-    allowlist: options.httpHosts ?? parseHttpHostAllowlist(),
-    requireJson: path !== "/api/health",
+    allowlist,
+    requireJson:
+      !isPublicHealth &&
+      !(isClusterPath(path) && (method === "GET" || method === "HEAD")),
   });
   if (!guard.ok) {
     sendJson(res, guard.status, { text: guard.text, isError: true });
     return;
   }
+  if (isClusterPath(path)) {
+    await handleClusterRequest(req, res, clusterCtx);
+    return;
+  }
   if (path === "/api/health") {
     if (req.method !== "GET") {
       sendJson(res, 405, { text: "Method not allowed", isError: true });
+      return;
+    }
+    // Box Tailscale userspace-networking presents tailnet clients as 127.0.0.1,
+    // so this remoteAddress check is not a tailnet boundary there. Extra
+    // Tailscale listeners never serve /api/health. Prefer /api/status + token.
+    if (!isLoopbackHost(stripMapped(req.socket.remoteAddress || ""))) {
+      sendJson(res, 401, {
+        text: "GET /api/health is loopback-only; use /api/status with a token",
+        isError: true,
+      });
       return;
     }
     const details = healthDetailsFrom(options.bridge);
@@ -862,4 +922,62 @@ function parsePort(value: string | undefined): number | null {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   return port;
+}
+
+function clusterContextFrom(options: StartLoopbackHttpOptions): ClusterHttpContext {
+  const env = options.env ?? process.env;
+  const cluster = options.cluster;
+  return {
+    config: cluster?.config ?? loadClusterConfig(env),
+    phoneConnected: cluster?.phoneConnected ?? (() => options.bridge.isPhoneConnected()),
+    wsListening: cluster?.wsListening ?? (() => options.wsListening?.() ?? true),
+    readAuth: cluster?.readAuth ?? options.readAuth,
+    env: cluster?.env ?? env,
+    fetchPeer: cluster?.fetchPeer,
+    postPeer: cluster?.postPeer,
+    log: cluster?.log ?? options.log,
+  };
+}
+
+function listenExtraHttpBinds(options: {
+  env: NodeJS.ProcessEnv;
+  port: number;
+  ephemeral: boolean;
+  log: (line: string) => void;
+  handler: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    server: Server,
+    bindHost: string
+  ) => void;
+}): Server[] {
+  if (options.ephemeral) return [];
+  const extra: Server[] = [];
+  const hosts = resolveHttpBindHosts(options.env, options.log).filter(
+    (host) => host !== LOOPBACK_HOST
+  );
+  for (const host of hosts) {
+    const extraServer = http.createServer((req, res) =>
+      options.handler(req, res, extraServer, host)
+    );
+    extraServer.on("error", (err: NodeJS.ErrnoException) => {
+      options.log(
+        `Local HTTP API extra bind ${host}:${options.port} failed (${err.code || "error"})`
+      );
+    });
+    extraServer.listen(options.port, host, () => {
+      options.log(
+        `Local HTTP API also listening on http://${host}:${options.port} (cluster GET only)`
+      );
+    });
+    extra.push(extraServer);
+  }
+  return extra;
+}
+
+function stripMapped(address: string): string {
+  const lower = address.toLowerCase();
+  if (lower.startsWith("::ffff:")) return address.slice(7);
+  if (address.startsWith("[") && address.endsWith("]")) return address.slice(1, -1);
+  return address;
 }

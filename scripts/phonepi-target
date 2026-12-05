@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Which PhonePi server is active, and the health of each. Never prints tokens.
+#   phonepi-target                 status (default)
+#   phonepi-target pin hp|dell|box --confirm
+#   phonepi-target auto            remove the pin (follow the phone; HP > Dell > box)
+set -uo pipefail
+PP="$HOME/.phonepi"
+SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)
+case "${1:-status}" in
+  pin)
+    [[ "${2:-}" =~ ^(hp|dell|box)$ ]] || { echo "usage: phonepi-target pin hp|dell|box --confirm" >&2; exit 2; }
+    [[ "${3:-}" == "--confirm" ]] || { echo "refusing without --confirm" >&2; exit 2; }
+    mkdir -p "$PP"
+    echo "$2" > "$PP/failover-pin"
+    chmod 600 "$PP/failover-pin"
+    echo "pinned to $2 (takes effect within 5s)"
+    exit 0
+    ;;
+  auto)
+    rm -f "$PP/failover-pin"
+    echo "pin removed: following the phone, HP > Dell > box"
+    exit 0
+    ;;
+  status) ;;
+  *) echo "usage: phonepi-target [status|pin hp|dell|box --confirm|auto]" >&2; exit 2 ;;
+esac
+"$SCRIPT_DIR/phonepi-failover.sh" status 2>/dev/null || true
+if [[ -f "$SCRIPT_DIR/../server/dist/cluster-cli.js" ]]; then
+  exec node "$SCRIPT_DIR/../server/dist/cluster-cli.js" status
+fi
+curl -fsS -m 5 http://127.0.0.1:${PHONEPI_FRONT_PORT:-11043}/api/failover 2>/dev/null | python3 -c '
+import json,sys,os
+s=json.load(sys.stdin)
+print("active (bots on 127.0.0.1:11043): %s  - %s" % (str(s.get("active","?")).upper(), s.get("reason","")))
+for n,label in (("hp","HP  hp1.tailcbcc46.ts.net"),("dell","Dell dell-mini-pc.tailcbcc46.ts.net"),("box","box grokbot-box.tailcbcc46.ts.net")):
+    h=s.get(n,{})
+    if not h:
+        continue
+    print("  %-40s server %-4s phone %s%s" % (label, "up" if h.get("up") else "DOWN", "CONNECTED" if h.get("phoneConnected") else "not here", ("  ("+h["error"]+")") if h.get("error") else ""))
+pin = "none (auto)"
+p = os.path.expanduser("~/.phonepi/failover-pin")
+if os.path.exists(p):
+    pin = open(p).read().strip() or pin
+print("  checked %s; pin: %s; texting owner: %s" % (s.get("checkedAt"), pin, s.get("textingOwner") or "unknown"))
+' || echo "failover front / cluster API not answering on 127.0.0.1:11043"
+for p in 11042:gmessages-bridge 11044:send-gateway; do
+  (exec 3<>/dev/tcp/127.0.0.1/${p%%:*}) 2>/dev/null && echo "  local ${p#*:} (${p%%:*}): listening" || echo "  local ${p#*:} (${p%%:*}): DOWN"
+done

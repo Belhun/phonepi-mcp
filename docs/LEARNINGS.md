@@ -2,7 +2,7 @@
 
 Standing log for this PR branch (`cursor/phone-navigate-locations-1ceb`). Update this file in the same change as every future PhonePi feature, bugfix, or device lesson. Do not merge this branch from this log. Never commit secrets (`PHONEPI_WS_TOKEN`, command tokens, hostnames with tokens in the URL, APK signing keystores, or personal MagicDNS names that are not already public in the repo).
 
-Current companion: **0.3.7** (versionCode **19**). Feature PRs used 0.3.6 / 18, 0.3.5 / 17, 0.3.4 / 16. 0.3.3 / 15 is the server-list failover release. Wear app stays **0.1.0** / 1.
+Current companion: **0.3.8** (versionCode **20**). Server **1.0.30**. Feature PRs used 0.3.7 / 19, 0.3.6 / 18, 0.3.5 / 17, 0.3.4 / 16. 0.3.3 / 15 is the two-server failover release. Wear app stays **0.1.0** / 1.
 
 Bot-facing skill: [BOT-SKILL.md](BOT-SKILL.md).
 
@@ -261,7 +261,7 @@ Tailscale state does not survive a refresh, so login is needed every time: `sudo
 - Login: persisted state normally means no login is needed. If logged out, the script uses `TS_AUTHKEY` (reusable, non-ephemeral auth key from Alex), passed through an fd (`--auth-key=file:/dev/fd/8`), so it is never in argv, logs, or child envs. **Never print or commit it. Do not use TAILSCALE_API_KEY.** The key's expiry is unknown. When it expires and the state is lost, the script logs "tailscale up failed" and Alex must mint a new key.
 - Autostart: there is no systemd or cron. A guarded block at the top of `~/.bashrc` (snippet in `scripts/bashrc-autorestore.snippet`) launches the script detached and silent whenever tailscaled or the watchdog is not running. Agent shells start with `bash -ilc` (`~/.profile` → `~/.bashrc`), so the first Shell call by any agent after a refresh heals the box. The script re-adds the hook if `~/.bashrc` was reset. Log: `~/.phonepi/autorestore.log`.
 - The script is flock-guarded (`/tmp/phonepi-restore.lock`). Daemons are started with `9>&-` so they don't inherit the lock. (Bug found: tailscaled held the lock forever.)
-- It also starts the read-only Google Messages bridge (127.0.0.1:11042) through `get-texts.sh -status` if it is down, with OPENMESSAGES_READONLY stripped as before.
+- It starts the Google Messages bridge (127.0.0.1:11042) through `get-texts.sh -status` only if this machine is the texting owner (cluster API first, then the local owner file). Do not set OPENMESSAGES_READONLY: the send gateway (11044) forwards `send_message` through that same bridge. Restore writes `~/.phonepi/gmessages.pid`. The PhonePi Node watchdog is the phone server and is not gated on texting ownership.
 
 ## 0.3.3 (versionCode 15): server list + automatic failover (2026-10-23)
 
@@ -319,6 +319,10 @@ One companion APK with presence, screen time, Health Connect, watch-actionable n
 - Live `get_notifications` `title`/`text`/`appName` are `{untrusted, provenance, text}` objects. `gm_*` reads keep string bodies and add `untrusted` plus `provenance` beside them so Phone & Texts still parses sends and reads. `get_photo` and `gm_*` stay off the `PHONEPI_REQUIRE_READ_TOKEN_ALL` strict tier (known trade-off; texting would break).
 - Read tokens under 32 characters, or containing `placeholder` / `choose-a-long` / `changeme` / `example` / `secret-at-least`, are refused. Docs merge a poller bot into existing `read-bots.json` with `openssl rand -hex 32`.
 - Cloud-backup `<exclude>` entries use `path="."` on phone and wear. Assistant outbox scheduler map is synchronized; a retryable ack schedules one delayed retry. `clear_assistant_events` deletes `read-ids.json` and leftover `.next`/`.bak` swap dirs.
+
+### 0.3.8 (versionCode 20) — three-server cluster
+
+Server 1.0.30. HP primary, Dell standby, box fallback. `config/cluster.json` is the ordered list (no secrets). Authenticated `GET /api/status` / `GET /api/cluster`; destructive pin/promote/demote/texting-owner need `confirm: true`. Exactly one Google Messages texting owner; re-pair on the phone is manual. `phonepi-target` accepts `hp|dell|box|auto`. HTTP still defaults to `127.0.0.1`; `PHONEPI_HTTP_BIND` may add a Tailscale address. No Funnel. Wear unchanged.
 
 ### 0.3.7 (versionCode 19) — network hardening
 
