@@ -17,16 +17,19 @@ A request that already reached a backend is never replayed.
 Logs carry method, path, status and backend only. Never headers or bodies.
 State (no secrets): ~/.phonepi/failover-state.json.
 Pin: ~/.phonepi/failover-pin containing hp|dell|box.
-GET /api/failover and GET /api/cluster return the same snapshot.
+GET /api/failover and GET /api/cluster need a header token and a loopback Host.
+The original Host is forwarded. Snapshots omit connect/disconnect times.
+SSH uses RejectPolicy and a pre-seeded known_hosts file.
 """
-import http.client, http.server, json, os, socketserver, sys, threading, time
+import hashlib, hmac, http.client, http.server, json, os, socketserver, sys, threading, time
 
 HOME = os.path.expanduser("~")
 PP = os.path.join(HOME, ".phonepi")
 LISTEN = ("127.0.0.1", int(os.environ.get("PHONEPI_FRONT_PORT", "11043")))
-SELF_ID = os.environ.get("PHONEPI_SERVER_ID", "box").strip().lower() or "box"
+SELF_ID = os.environ.get("PHONEPI_SERVER_ID", "").strip().lower()
 KEY = os.environ.get("PHONEPI_HP_KEY", os.path.join(PP, "ssh", "grok-assistant"))
 KNOWN = os.path.join(PP, "ssh", "known_hosts")
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 SOCKS = ("127.0.0.1", 1055)
 STATE = os.path.join(PP, "failover-state.json")
 PIN = os.path.join(PP, "failover-pin")
@@ -43,7 +46,6 @@ HOP = {
     "upgrade",
     "te",
     "trailer",
-    "host",
 }
 
 DEFAULT_SERVERS = [
@@ -135,13 +137,13 @@ class SshLink:
         s.set_proxy(socks.SOCKS5, *SOCKS)
         s.settimeout(15)
         s.connect((host, 22))
+        if not os.path.isfile(KNOWN):
+            raise RuntimeError("known_hosts missing")
         c = paramiko.SSHClient()
-        if os.path.exists(KNOWN):
-            c.load_host_keys(KNOWN)
-        if c.get_host_keys().lookup(host):
-            c.set_missing_host_key_policy(paramiko.RejectPolicy())
-        else:
-            c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        c.load_host_keys(KNOWN)
+        c.set_missing_host_key_policy(paramiko.RejectPolicy())
+        if not c.get_host_keys().lookup(host):
+            raise RuntimeError("host not in known_hosts")
         c.connect(
             host,
             username=self.spec["sshUser"],
@@ -154,9 +156,6 @@ class SshLink:
             auth_timeout=15,
         )
         c.get_transport().set_keepalive(20)
-        if not os.path.exists(KNOWN) or not paramiko.HostKeys(KNOWN).lookup(host):
-            c.save_host_keys(KNOWN)
-            os.chmod(KNOWN, 0o600)
         return c
 
     def channel(self):
@@ -217,8 +216,6 @@ def get_health(backend):
         return {
             "up": bool(h.get("ok")),
             "phoneConnected": bool(h.get("phoneConnected")),
-            "lastConnectedAt": h.get("lastConnectedAt"),
-            "lastDisconnectedAt": h.get("lastDisconnectedAt"),
         }
     except Exception as e:
         return {"up": False, "phoneConnected": False, "error": type(e).__name__}
@@ -476,9 +473,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _proxy(self):
         self.close_connection = True
+        if not host_ok(self):
+            return self._send(403, {"error": "Forbidden host"})
         path = self.path
         if path.split("?")[0] in ("/api/failover", "/api/cluster"):
-            return self._send(200, ROUTER.active()[1])
+            if not token_ok(provided_token(self)):
+                return self._send(401, {"error": "Missing or invalid token"})
+            return self._send(200, public_snapshot(ROUTER.active()[1]))
         n = int(self.headers.get("Content-Length") or 0)
         if n > 2 * 1024 * 1024:
             return self._send(413, {"error": "body too large"})
@@ -507,6 +508,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try:
                     h = json.loads(data)
                     h["servedBy"] = backend
+                    h.pop("lastConnectedAt", None)
+                    h.pop("lastDisconnectedAt", None)
                     data = json.dumps(h).encode()
                 except Exception:
                     pass
@@ -534,7 +537,72 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 128
 
 
+def host_ok(handler):
+    raw = (handler.headers.get("Host") or "").strip().lower()
+    if not raw:
+        return False
+    host = raw.rsplit("]", 1)[0] + "]" if raw.startswith("[") else raw.split(":", 1)[0]
+    if host not in ALLOWED_HOSTS:
+        return False
+    if handler.headers.get("Origin"):
+        return False
+    return True
+
+
+def provided_token(handler):
+    auth = handler.headers.get("Authorization") or ""
+    if auth.lower().startswith("bearer "):
+        parts = auth.split(None, 1)
+        return parts[1].strip() if len(parts) > 1 else ""
+    return (
+        handler.headers.get("X-PhonePi-Read-Token")
+        or handler.headers.get("X-PhonePi-Token")
+        or ""
+    ).strip()
+
+
+def expected_tokens():
+    out = []
+    for key in (
+        "PHONEPI_CLUSTER_ADMIN_TOKEN",
+        "PHONEPI_WS_TOKEN",
+        "PHONEPI_READ_TOKEN",
+    ):
+        value = os.environ.get(key, "").strip()
+        if value:
+            out.append(value)
+    return out
+
+
+def token_ok(provided, expecteds=None):
+    if not provided:
+        return False
+    right = hashlib.sha256(provided.encode("utf-8")).digest()
+    for expected in expecteds if expecteds is not None else expected_tokens():
+        if hmac.compare_digest(hashlib.sha256(expected.encode("utf-8")).digest(), right):
+            return True
+    return False
+
+
+def public_snapshot(state):
+    out = {}
+    for key, value in state.items():
+        if key in ("lastConnectedAt", "lastDisconnectedAt"):
+            continue
+        if isinstance(value, dict):
+            row = dict(value)
+            row.pop("lastConnectedAt", None)
+            row.pop("lastDisconnectedAt", None)
+            out[key] = row
+        else:
+            out[key] = value
+    return out
+
+
 def main():
+    if not SELF_ID or SELF_ID not in BY_ID:
+        log("PHONEPI_SERVER_ID is required (hp|dell|box)")
+        sys.exit(2)
     srv = Server(LISTEN, Handler)
     ROUTER.refresh()
     threading.Thread(target=poll_loop, daemon=True).start()
@@ -558,6 +626,13 @@ if __name__ == "__main__":
         assert active == "dell", (active, reason)
         active, reason, _ = pick_active(healths, ["hp", "dell", "box"], "box", None)
         assert active == "box", (active, reason)
+        assert token_ok("abc", ["abc"])
+        assert not token_ok("abc", ["abd"])
+        assert not token_ok("", ["abc"])
+        snap = public_snapshot(
+            {"hp": {"up": True, "lastConnectedAt": "secret", "phoneConnected": True}}
+        )
+        assert "lastConnectedAt" not in snap["hp"]
         print("ok")
         sys.exit(0)
     main()

@@ -58,7 +58,7 @@ object ServerList {
         val boxPort = if (usable) last!!.port else SERVE_PORT
         return listOf(
             ServerEntry(HP_ID, "HP", HP_HOST, SERVE_PORT, token, primary = true),
-            ServerEntry(DELL_ID, "Dell", DELL_HOST, SERVE_PORT, token, primary = false),
+            ServerEntry(DELL_ID, "Dell", DELL_HOST, SERVE_PORT, "", primary = false),
             ServerEntry(BOX_ID, "Box", boxHost, boxPort, token, primary = false),
         )
     }
@@ -66,8 +66,7 @@ object ServerList {
     /** Insert Dell after HP when an older 2-server list is loaded. */
     fun withDell(servers: List<ServerEntry>): List<ServerEntry> {
         if (servers.any { it.id == DELL_ID || sameHost(it.host, DELL_HOST) }) return servers
-        val token = servers.firstOrNull { it.token.isNotBlank() }?.token.orEmpty()
-        val dell = ServerEntry(DELL_ID, "Dell", DELL_HOST, SERVE_PORT, token, primary = false)
+        val dell = ServerEntry(DELL_ID, "Dell", DELL_HOST, SERVE_PORT, "", primary = false)
         val hpIdx = servers.indexOfFirst { it.id == HP_ID }
         return if (hpIdx >= 0) {
             servers.take(hpIdx + 1) + dell + servers.drop(hpIdx + 1)
@@ -153,10 +152,6 @@ object ServerList {
             servers + entry
         }
         if (makePrimary) out = out.map { it.copy(primary = it.id == entry.id) }
-        // A token given explicitly also fills servers that never had one.
-        if (newToken.isNotEmpty()) {
-            out = out.map { if (it.token.isBlank()) it.copy(token = newToken) else it }
-        }
         return out to out.first { it.id == entry.id }
     }
 

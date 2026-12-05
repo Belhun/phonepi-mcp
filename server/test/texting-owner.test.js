@@ -3,11 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import test from "node:test";
-import { parseClusterServers, readTextingOwner } from "../dist/cluster-config.js";
+import { parseClusterServers, readTextingOwner, readTextingOwnerRecord } from "../dist/cluster-config.js";
 import {
   PAIR_HINT,
+  applyIncomingOwnerRecord,
   applyLocalTextingOwner,
   assertExclusiveOwner,
+  mayStartLocalBridge,
   planTextingTransfer,
   requireConfirm,
 } from "../dist/texting-owner.js";
@@ -116,5 +118,40 @@ test("applyLocalTextingOwner writes the owner file and stops the local bridge", 
   assert.equal(result.ok, true);
   assert.deepEqual(events, ["stop"]);
   assert.equal(readTextingOwner(config.servers, env), "dell");
+  assert.equal(readTextingOwnerRecord(config.servers, env).epoch, 1);
   assert.match(result.pairHint, /pair/i);
+});
+
+test("owner epoch fences stale and split writes", () => {
+  const accepted = applyIncomingOwnerRecord({ owner: "hp", epoch: 3 }, { owner: "dell", epoch: 4 });
+  assert.equal(accepted.ok, true);
+  const stale = applyIncomingOwnerRecord({ owner: "hp", epoch: 5 }, { owner: "dell", epoch: 4 });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.status, 409);
+  const split = applyIncomingOwnerRecord({ owner: "hp", epoch: 4 }, { owner: "dell", epoch: 4 });
+  assert.equal(split.ok, false);
+  assert.equal(split.status, 409);
+});
+
+test("bridge start is refused when this machine is not the owner", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "phonepi-owner-"));
+  const env = { HOME: home };
+  assert.equal(mayStartLocalBridge("hp", env, config.servers), false);
+});
+
+test("owner file is not written if the bridge start fails", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "phonepi-owner-"));
+  const env = { HOME: home };
+  const result = await applyLocalTextingOwner({
+    target: "hp",
+    config,
+    running: [],
+    confirm: true,
+    env,
+    startBridge: () => {
+      throw new Error("boom");
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(readTextingOwner(config.servers, env), null);
 });

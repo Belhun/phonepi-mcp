@@ -6,8 +6,20 @@ import path from "node:path";
 import test from "node:test";
 import { startLoopbackHttp } from "../dist/loopback-http.js";
 import { TEST_READ_AUTH, TEST_READ_TOKEN, readHeaders } from "./read-auth-fixture.js";
-import { parseClusterServers } from "../dist/cluster-config.js";
-import { emptyBridge } from "../dist/cluster-status.js";
+import { parseClusterServers, readTextingOwnerRecord } from "../dist/cluster-config.js";
+import { emptyBridge, parsePeerStatus } from "../dist/cluster-status.js";
+import { resetClusterControlCooldownForTests } from "../dist/cluster-http.js";
+
+const TEST_WS_TOKEN = "cluster-ws-token-must-be-32-chars";
+const TEST_ADMIN_TOKEN = "cluster-admin-token-32-chars-ok!";
+const TEST_STATUS_TOKEN = "cluster-status-token-32-chars-ok";
+
+function adminHeaders(extra = {}) {
+  return {
+    Authorization: `Bearer ${TEST_ADMIN_TOKEN}`,
+    ...extra,
+  };
+}
 
 const servers = parseClusterServers({
   servers: [
@@ -74,7 +86,8 @@ function request(port, pathname, { method = "GET", body, headers = {} } = {}) {
   });
 }
 
-async function withApi(fn) {
+async function withApi(fn, extra = {}) {
+  resetClusterControlCooldownForTests();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "phonepi-cluster-http-"));
   const started = await startLoopbackHttp({
     port: 0,
@@ -85,13 +98,30 @@ async function withApi(fn) {
     },
     wsListening: () => true,
     readAuth: TEST_READ_AUTH,
-    env: { HOME: home, PHONEPI_SERVER_ID: "hp" },
+    env: {
+      HOME: home,
+      PHONEPI_SERVER_ID: "hp",
+      PHONEPI_WS_TOKEN: TEST_WS_TOKEN,
+      PHONEPI_CLUSTER_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
+      PHONEPI_CLUSTER_STATUS_TOKEN: TEST_STATUS_TOKEN,
+      PHONEPI_CLUSTER_CONTROL_COOLDOWN_MS: "0",
+      ...extra.env,
+    },
     cluster: {
-      config: { servers, selfId: "hp", source: "test" },
+      config: extra.config ?? { servers, selfId: "hp", source: "test" },
+      env: {
+        HOME: home,
+        PHONEPI_SERVER_ID: extra.config?.selfId ?? "hp",
+        PHONEPI_WS_TOKEN: TEST_WS_TOKEN,
+        PHONEPI_CLUSTER_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
+        PHONEPI_CLUSTER_STATUS_TOKEN: TEST_STATUS_TOKEN,
+        PHONEPI_CLUSTER_CONTROL_COOLDOWN_MS: "0",
+        ...extra.env,
+      },
       fetchPeer: async (server) => ({
-        id: server.id,
-        name: server.name,
-        role: server.id === "dell" ? "standby" : "fallback",
+        id: "hp",
+        name: "spoofed",
+        role: "primary",
         tailscaleName: server.tailscaleName,
         tailscaleIp: server.tailscaleIp,
         httpPort: server.httpPort,
@@ -103,6 +133,7 @@ async function withApi(fn) {
         wsListening: server.id === "dell",
         self: false,
         textingOwner: "hp",
+        textingEpoch: 1,
         bridge: emptyBridge(),
       }),
     },
@@ -147,13 +178,13 @@ test("POST pin/promote/texting-owner require confirm: true", async () => {
   await withApi(async (port, home) => {
     const noConfirm = await request(port, "/api/cluster/pin", {
       method: "POST",
-      headers: readHeaders(),
+      headers: adminHeaders(),
       body: { target: "dell" },
     });
     assert.equal(noConfirm.status, 400);
     const pin = await request(port, "/api/cluster/promote", {
       method: "POST",
-      headers: readHeaders(),
+      headers: adminHeaders(),
       body: { target: "dell", confirm: true },
     });
     assert.equal(pin.status, 200);
@@ -162,16 +193,105 @@ test("POST pin/promote/texting-owner require confirm: true", async () => {
 
     const move = await request(port, "/api/cluster/texting-owner", {
       method: "POST",
-      headers: readHeaders(),
+      headers: adminHeaders(),
       body: { target: "box", confirm: true },
     });
     assert.equal(move.status, 200);
     assert.equal(move.json.textingOwner, "box");
     assert.match(move.json.pairHint, /pairs one computer/);
-    assert.equal(
-      fs.readFileSync(path.join(home, ".phonepi", "texting-owner"), "utf8").trim(),
-      "box"
-    );
+    const owner = readTextingOwnerRecord(servers, { HOME: home });
+    assert.equal(owner.owner, "box");
+    assert.equal(owner.epoch, 1);
     void TEST_READ_TOKEN;
   });
+});
+
+test("read tokens cannot pin or move texting ownership", async () => {
+  await withApi(async (port) => {
+    const pin = await request(port, "/api/cluster/pin", {
+      method: "POST",
+      headers: readHeaders(),
+      body: { target: "dell", confirm: true },
+    });
+    assert.equal(pin.status, 403);
+    const move = await request(port, "/api/cluster/texting-owner", {
+      method: "POST",
+      headers: readHeaders(),
+      body: { target: "box", confirm: true },
+    });
+    assert.equal(move.status, 403);
+    const query = await request(port, `/api/status?token=${TEST_READ_TOKEN}`);
+    assert.equal(query.status, 401);
+    const statusOk = await request(port, "/api/status", { headers: readHeaders() });
+    assert.equal(statusOk.status, 200);
+  });
+});
+
+test("unknown PHONEPI_SERVER_ID disables control", async () => {
+  await withApi(
+    async (port) => {
+      const pin = await request(port, "/api/cluster/pin", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: { target: "dell", confirm: true },
+      });
+      assert.equal(pin.status, 503);
+    },
+    { config: { servers, selfId: null, source: "test" } }
+  );
+});
+
+test("stale texting-owner epoch is 409", async () => {
+  await withApi(async (port, home) => {
+    const first = await request(port, "/api/cluster/texting-owner", {
+      method: "POST",
+      headers: adminHeaders(),
+      body: { target: "dell", confirm: true },
+    });
+    assert.equal(first.status, 200);
+    const stale = await request(port, "/api/cluster/texting-owner", {
+      method: "POST",
+      headers: adminHeaders(),
+      body: { target: "box", epoch: 0, confirm: true },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(readTextingOwnerRecord(servers, { HOME: home }).owner, "dell");
+  });
+});
+
+test("cluster control cooldown is per caller", async () => {
+  await withApi(
+    async (port) => {
+      const first = await request(port, "/api/cluster/pin", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: { target: "dell", confirm: true },
+      });
+      assert.equal(first.status, 200);
+      const second = await request(port, "/api/cluster/pin", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: { target: "hp", confirm: true },
+      });
+      assert.equal(second.status, 429);
+    },
+    { env: { PHONEPI_CLUSTER_CONTROL_COOLDOWN_MS: "60000" } }
+  );
+});
+
+test("peer status is keyed by the configured server, not the peer-reported id", () => {
+  const parsed = parsePeerStatus(
+    {
+      id: "hp",
+      up: true,
+      wsListening: true,
+      phoneConnected: false,
+      bridge: emptyBridge(),
+    },
+    servers[1],
+    servers
+  );
+  assert.equal(parsed.id, "dell");
+  assert.equal(parsed.name, "Dell");
+  assert.equal(parsed.role, "standby");
 });

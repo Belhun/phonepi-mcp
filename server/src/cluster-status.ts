@@ -17,6 +17,7 @@ import {
 
 const require = createRequire(import.meta.url);
 const startedAtMs = Date.now();
+let cachedBuildCommit: string | null = null;
 
 export interface BridgeState {
   installed: boolean;
@@ -40,12 +41,13 @@ export interface ServerStatus {
   wsListening: boolean;
   self: boolean;
   textingOwner: string | null;
+  textingEpoch: number;
   bridge: BridgeState;
   error?: string;
 }
 
 export interface ClusterSnapshot {
-  selfId: string;
+  selfId: string | null;
   active: string;
   reason: string;
   pin: PinTarget;
@@ -74,14 +76,21 @@ export function serverVersion(): string {
 export function buildCommit(env: NodeJS.ProcessEnv = process.env): string {
   const fromEnv = env.PHONEPI_BUILD_COMMIT?.trim();
   if (fromEnv) return fromEnv.slice(0, 40);
+  if (cachedBuildCommit != null) return cachedBuildCommit;
   try {
-    return execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+    cachedBuildCommit = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
       encoding: "utf8",
       timeout: 2000,
     }).trim();
+    return cachedBuildCommit;
   } catch {
-    return "unknown";
+    cachedBuildCommit = "unknown";
+    return cachedBuildCommit;
   }
+}
+
+export function resetBuildCommitCacheForTests(): void {
+  cachedBuildCommit = null;
 }
 
 export function uptimeSeconds(nowMs: number = Date.now()): number {
@@ -185,20 +194,43 @@ export function localStatus(options: {
   bridge: BridgeState;
   pin: PinTarget;
   textingOwner: string | null;
+  textingEpoch?: number;
   version?: string;
   commit?: string;
   nowMs?: number;
 }): ServerStatus {
   const { config } = options;
-  const self = config.servers.find((server) => server.id === config.selfId);
-  const server = self ?? config.servers[0];
+  const self = config.selfId
+    ? config.servers.find((server) => server.id === config.selfId)
+    : undefined;
+  if (!self) {
+    return {
+      id: "unknown",
+      name: "unknown",
+      role: "fallback",
+      tailscaleName: "",
+      tailscaleIp: null,
+      httpPort: 0,
+      version: options.version ?? serverVersion(),
+      buildCommit: options.commit ?? buildCommit(),
+      uptimeSeconds: uptimeSeconds(options.nowMs),
+      up: false,
+      phoneConnected: false,
+      wsListening: false,
+      self: false,
+      textingOwner: options.textingOwner,
+      textingEpoch: options.textingEpoch ?? 0,
+      bridge: options.bridge,
+      error: "PHONEPI_SERVER_ID is required",
+    };
+  }
   return {
-    id: server.id,
-    name: server.name,
-    role: roleFor(config.servers, server.id),
-    tailscaleName: server.tailscaleName,
-    tailscaleIp: server.tailscaleIp,
-    httpPort: server.httpPort,
+    id: self.id,
+    name: self.name,
+    role: roleFor(config.servers, self.id),
+    tailscaleName: self.tailscaleName,
+    tailscaleIp: self.tailscaleIp,
+    httpPort: self.httpPort,
     version: options.version ?? serverVersion(),
     buildCommit: options.commit ?? buildCommit(),
     uptimeSeconds: uptimeSeconds(options.nowMs),
@@ -207,6 +239,7 @@ export function localStatus(options: {
     wsListening: options.wsListening,
     self: true,
     textingOwner: options.textingOwner,
+    textingEpoch: options.textingEpoch ?? 0,
     bridge: options.bridge,
   };
 }
@@ -274,14 +307,85 @@ function mergeStatuses(
   local: ServerStatus,
   peers: ServerStatus[]
 ): ServerStatus[] {
+  const known = new Set(ordered.map((server) => server.id));
   const byId = new Map<string, ServerStatus>();
-  byId.set(local.id, local);
-  for (const peer of peers) byId.set(peer.id, { ...peer, self: false });
+  if (known.has(local.id)) byId.set(local.id, local);
+  for (const peer of peers) {
+    if (!known.has(peer.id)) continue;
+    if (peer.id === local.id) continue;
+    byId.set(peer.id, { ...peer, id: peer.id, self: false });
+  }
   return ordered.map((server) => {
     const existing = byId.get(server.id);
-    if (existing) return existing;
+    if (existing) {
+      return {
+        ...existing,
+        id: server.id,
+        name: server.name,
+        role: roleFor(ordered, server.id),
+        tailscaleName: server.tailscaleName,
+        tailscaleIp: server.tailscaleIp,
+        httpPort: server.httpPort,
+        self: existing.id === local.id && local.self,
+      };
+    }
     return placeholderPeer(server, roleFor(ordered, server.id));
   });
+}
+
+export function parsePeerStatus(
+  raw: unknown,
+  expected: ClusterServer,
+  ordered: ClusterServer[]
+): ServerStatus | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.up !== "boolean" && typeof rec.wsListening !== "boolean") {
+    return null;
+  }
+  const bridge = parseBridge(rec.bridge);
+  const ownerRaw = rec.textingOwner;
+  const textingOwner =
+    typeof ownerRaw === "string" && ordered.some((server) => server.id === ownerRaw)
+      ? ownerRaw
+      : null;
+  const epoch = Number(rec.textingEpoch);
+  return {
+    id: expected.id,
+    name: expected.name,
+    role: roleFor(ordered, expected.id),
+    tailscaleName: expected.tailscaleName,
+    tailscaleIp: expected.tailscaleIp,
+    httpPort: expected.httpPort,
+    version: typeof rec.version === "string" ? rec.version.slice(0, 64) : "unknown",
+    buildCommit:
+      typeof rec.buildCommit === "string" ? rec.buildCommit.slice(0, 40) : "unknown",
+    uptimeSeconds: finiteInt(rec.uptimeSeconds),
+    up: rec.up === true || rec.wsListening === true,
+    phoneConnected: rec.phoneConnected === true,
+    wsListening: rec.wsListening === true,
+    self: false,
+    textingOwner,
+    textingEpoch: Number.isInteger(epoch) && epoch >= 0 ? epoch : 0,
+    bridge,
+  };
+}
+
+function parseBridge(raw: unknown): BridgeState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyBridge();
+  const rec = raw as Record<string, unknown>;
+  return {
+    installed: rec.installed === true,
+    enabled: rec.enabled === true,
+    paired: rec.paired === true,
+    connected: rec.connected === true,
+  };
+}
+
+function finiteInt(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.floor(n);
 }
 
 export function placeholderPeer(server: ClusterServer, role: ClusterRole): ServerStatus {
@@ -300,6 +404,7 @@ export function placeholderPeer(server: ClusterServer, role: ClusterRole): Serve
     wsListening: false,
     self: false,
     textingOwner: null,
+    textingEpoch: 0,
     bridge: emptyBridge(),
     error: "unreachable",
   };

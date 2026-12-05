@@ -5,6 +5,7 @@ import {
   aggregateCluster,
   emptyBridge,
   localStatus,
+  parsePeerStatus,
   pickActive,
   serverVersion,
   textingOwnersFromStatus,
@@ -204,4 +205,34 @@ test("aggregation fills unreachable peers and flags a texting conflict", () => {
   const owners = textingOwnersFromStatus(snapshot.servers);
   assert.deepEqual(owners.running.sort(), ["dell", "hp"]);
   assert.equal(owners.conflict, true);
+});
+
+test("peer-reported id cannot replace a configured server row", () => {
+  const local = localStatus({
+    config: { servers, selfId: "hp", source: "test" },
+    phoneConnected: true,
+    wsListening: true,
+    bridge: emptyBridge(),
+    pin: "auto",
+    textingOwner: "hp",
+    version: "1.0.30",
+    commit: "deadbee",
+  });
+  const spoofed = parsePeerStatus(
+    { ...local, id: "hp", up: true, phoneConnected: true },
+    servers[1],
+    servers
+  );
+  const snapshot = aggregateCluster({
+    config: { servers, selfId: "hp", source: "test" },
+    local,
+    peers: [spoofed],
+    pin: "auto",
+    sticky: null,
+    now: new Date("2026-12-05T00:00:00.000Z"),
+  });
+  assert.equal(snapshot.servers[0].id, "hp");
+  assert.equal(snapshot.servers[0].self, true);
+  assert.equal(snapshot.servers[1].id, "dell");
+  assert.equal(snapshot.servers[1].self, false);
 });

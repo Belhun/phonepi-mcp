@@ -8,6 +8,7 @@ import {
   DEFAULT_CLUSTER_SERVERS,
   failoverOrder,
   loadClusterConfig,
+  ownHostAllowlist,
   parseClusterServers,
   parsePinTarget,
   resolveSelfId,
@@ -88,6 +89,25 @@ test("rejects secrets-looking fields, bad ids, and public IPs", () => {
       }),
     /MagicDNS/
   );
+  assert.throws(
+    () =>
+      parseClusterServers({
+        servers: [{ ...VALID.servers[0], tailscaleName: "hp1.other.ts.net" }],
+      }),
+    /tailcbcc46/
+  );
+});
+
+test("host allowlist is this server only", () => {
+  const servers = parseClusterServers(VALID);
+  assert.deepEqual(ownHostAllowlist({ servers, selfId: "hp", source: "test" }), [
+    "hp1.tailcbcc46.ts.net",
+    "100.108.138.113",
+  ]);
+  assert.deepEqual(ownHostAllowlist({ servers, selfId: "box", source: "test" }), [
+    "grokbot-box.tailcbcc46.ts.net",
+  ]);
+  assert.deepEqual(ownHostAllowlist({ servers, selfId: null, source: "test" }), []);
 });
 
 test("pin target is hp|dell|box|auto", () => {
@@ -100,12 +120,11 @@ test("pin target is hp|dell|box|auto", () => {
   assert.equal(parsePinTarget("other", servers), null);
 });
 
-test("self id comes from PHONEPI_SERVER_ID then hostname", () => {
+test("self id requires PHONEPI_SERVER_ID and fails closed", () => {
   const servers = parseClusterServers(VALID);
-  assert.equal(resolveSelfId(servers, { PHONEPI_SERVER_ID: "dell" }, "hp1"), "dell");
-  assert.equal(resolveSelfId(servers, {}, "dell-mini-pc"), "dell");
-  assert.equal(resolveSelfId(servers, {}, "hp1"), "hp");
-  assert.equal(resolveSelfId(servers, {}, "mystery"), "hp");
+  assert.equal(resolveSelfId(servers, { PHONEPI_SERVER_ID: "dell" }), "dell");
+  assert.equal(resolveSelfId(servers, {}), null);
+  assert.equal(resolveSelfId(servers, { PHONEPI_SERVER_ID: "mystery" }), null);
 });
 
 test("loadClusterConfig uses PHONEPI_CLUSTER_CONFIG then built-in", () => {
@@ -113,7 +132,6 @@ test("loadClusterConfig uses PHONEPI_CLUSTER_CONFIG then built-in", () => {
   const loaded = loadClusterConfig(
     { [CLUSTER_CONFIG_ENV]: missing, HOME: os.tmpdir() },
     {
-      hostname: "hp1",
       readFile: () => {
         throw Object.assign(new Error("missing"), { code: "ENOENT" });
       },
@@ -124,7 +142,7 @@ test("loadClusterConfig uses PHONEPI_CLUSTER_CONFIG then built-in", () => {
     loaded.servers.map((s) => s.id),
     DEFAULT_CLUSTER_SERVERS.map((s) => s.id)
   );
-  assert.equal(loaded.selfId, "hp");
+  assert.equal(loaded.selfId, null);
 
   const fromMem = loadClusterConfig(
     { [CLUSTER_CONFIG_ENV]: "/virtual/cluster.json", PHONEPI_SERVER_ID: "box" },

@@ -25,6 +25,7 @@ class ServerListTest {
         assertEquals("dell", dell.id)
         assertEquals("Dell", dell.name)
         assertEquals("dell-mini-pc.tailcbcc46.ts.net", dell.host)
+        assertEquals("", dell.token)
         assertFalse(dell.primary)
         assertEquals("Box", box.name)
         assertEquals("grokbot-box.tailcbcc46.ts.net", box.host)
@@ -116,7 +117,7 @@ class ServerListTest {
         assertEquals("", entry.token)
         assertTrue(entry.primary)
         assertEquals("keep-secret", out.first { it.id == "hp" }.token)
-        assertEquals("keep-secret", out.first { it.id == "dell" }.token)
+        assertEquals("", out.first { it.id == "dell" }.token)
         assertEquals("keep-secret", out.first { it.id == "box" }.token)
     }
 
@@ -213,7 +214,7 @@ class ServerListTest {
         )
         val three = ServerList.withDell(two)
         assertEquals(listOf("hp", "dell", "box"), three.map { it.id })
-        assertEquals("t", three[1].token)
+        assertEquals("", three[1].token)
         assertEquals(three, ServerList.withDell(three))
         assertEquals("primary", ServerList.roleLabel(three, "hp"))
         assertEquals("standby", ServerList.roleLabel(three, "dell"))

@@ -46,6 +46,7 @@ import {
   type ReadAuthState,
 } from "./read-auth.js";
 import {
+  DEFAULT_HTTP_HOSTS,
   guardLoopbackRequest,
   parseHttpHostAllowlist,
 } from "./http-guard.js";
@@ -55,6 +56,7 @@ import {
   ClusterHttpContext,
   extraHttpHosts,
   handleClusterRequest,
+  isClusterGetPath,
   isClusterPath,
 } from "./cluster-http.js";
 import { loadClusterConfig } from "./cluster-config.js";
@@ -167,8 +169,13 @@ export function startLoopbackHttp(
 ): Promise<LoopbackHttpHandle | null> {
   const log = options.log ?? ((line: string) => console.error(line));
   const env = options.env ?? process.env;
-  const handler = (req: IncomingMessage, res: ServerResponse, server: Server) => {
-    void handleRequest(req, res, server, options).catch((err) => {
+  const handler = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    server: Server,
+    bindHost: string
+  ) => {
+    void handleRequest(req, res, server, options, bindHost).catch((err) => {
       log(
         `Local HTTP API error: ${
           err instanceof Error ? err.message : String(err)
@@ -179,7 +186,9 @@ export function startLoopbackHttp(
       }
     });
   };
-  const server = http.createServer((req, res) => handler(req, res, server));
+  const server = http.createServer((req, res) =>
+    handler(req, res, server, LOOPBACK_HOST)
+  );
 
   return new Promise((resolve) => {
     const onError = (err: NodeJS.ErrnoException) => {
@@ -233,18 +242,23 @@ async function handleRequest(
   req: IncomingMessage,
   res: ServerResponse,
   server: Server,
-  options: StartLoopbackHttpOptions
+  options: StartLoopbackHttpOptions,
+  bindHost: string
 ): Promise<void> {
   const path = requestPath(req);
   const bound = boundPort(server, options.port);
   const env = options.env ?? process.env;
   const clusterCtx = clusterContextFrom(options);
-  const allowlist = extraHttpHosts(
-    clusterCtx.config,
-    options.httpHosts ?? parseHttpHostAllowlist(env)
-  );
-  const isPublicHealth = path === "/api/health";
   const method = (req.method || "GET").toUpperCase();
+  const extraBind = bindHost !== LOOPBACK_HOST;
+  if (extraBind && !(isClusterGetPath(path) && (method === "GET" || method === "HEAD"))) {
+    sendJson(res, 404, { text: "Not found", isError: true });
+    return;
+  }
+  const allowlist = extraBind
+    ? extraHttpHosts(clusterCtx.config, [...DEFAULT_HTTP_HOSTS, bindHost])
+    : options.httpHosts ?? parseHttpHostAllowlist(env);
+  const isPublicHealth = path === "/api/health";
   const guard = guardLoopbackRequest(req, bound, {
     allowlist,
     requireJson:
@@ -264,6 +278,9 @@ async function handleRequest(
       sendJson(res, 405, { text: "Method not allowed", isError: true });
       return;
     }
+    // Box Tailscale userspace-networking presents tailnet clients as 127.0.0.1,
+    // so this remoteAddress check is not a tailnet boundary there. Extra
+    // Tailscale listeners never serve /api/health. Prefer /api/status + token.
     if (!isLoopbackHost(stripMapped(req.socket.remoteAddress || ""))) {
       sendJson(res, 401, {
         text: "GET /api/health is loopback-only; use /api/status with a token",
@@ -924,7 +941,12 @@ function listenExtraHttpBinds(options: {
   port: number;
   ephemeral: boolean;
   log: (line: string) => void;
-  handler: (req: IncomingMessage, res: ServerResponse, server: Server) => void;
+  handler: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    server: Server,
+    bindHost: string
+  ) => void;
 }): Server[] {
   if (options.ephemeral) return [];
   const extra: Server[] = [];
@@ -933,7 +955,7 @@ function listenExtraHttpBinds(options: {
   );
   for (const host of hosts) {
     const extraServer = http.createServer((req, res) =>
-      options.handler(req, res, extraServer)
+      options.handler(req, res, extraServer, host)
     );
     extraServer.on("error", (err: NodeJS.ErrnoException) => {
       options.log(
@@ -942,7 +964,7 @@ function listenExtraHttpBinds(options: {
     });
     extraServer.listen(options.port, host, () => {
       options.log(
-        `Local HTTP API also listening on http://${host}:${options.port} (Tailscale/loopback only)`
+        `Local HTTP API also listening on http://${host}:${options.port} (cluster GET only)`
       );
     });
     extra.push(extraServer);

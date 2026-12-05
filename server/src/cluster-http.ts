@@ -1,21 +1,24 @@
 /**
  * Authenticated cluster status and control on the loopback HTTP API.
  * GET /api/status, GET /api/cluster, POST /api/cluster/{pin,promote,demote,texting-owner}.
- * Destructive POSTs need confirm: true. Never logs tokens.
+ * Destructive POSTs need confirm: true and an admin/WS token. Never logs tokens.
  */
 
 import http from "http";
 import type { IncomingMessage, ServerResponse } from "http";
+import path from "path";
 import {
   ClusterConfig,
   ClusterServer,
   PinTarget,
-  clusterHostAllowlist,
+  TextingOwnerRecord,
   failoverOrder,
   loadClusterConfig,
+  ownHostAllowlist,
   parsePinTarget,
   readPin,
   readTextingOwner,
+  readTextingOwnerRecord,
   roleFor,
   writePin,
 } from "./cluster-config.js";
@@ -24,6 +27,7 @@ import {
   ServerStatus,
   aggregateCluster,
   localStatus,
+  parsePeerStatus,
   placeholderPeer,
   snapshotForCompat,
 } from "./cluster-status.js";
@@ -39,16 +43,27 @@ import {
   readTokenFromHttpRequest,
   type ReadAuthState,
 } from "./read-auth.js";
-import { tokenFromHttpRequest, tokenMatches, wsTokenFromEnv } from "./ws-token.js";
+import { tokenFromHttpHeaders, tokenMatches, wsTokenFromEnv } from "./ws-token.js";
 import { isLoopbackHost, isTailscaleHost } from "./bind-host.js";
+import {
+  atomicAppendLine,
+  resolveBoxDir,
+  rotateJsonlIfNeeded,
+} from "./atomic-file.js";
 
 export const CLUSTER_STATUS_PATH = "/api/status";
 export const CLUSTER_PATH = "/api/cluster";
 export const CLUSTER_FAILOVER_PATH = "/api/failover";
 export const PHONEPI_CLUSTER_STATUS_PATH = "/phonepi/cluster-status";
+export const CLUSTER_ADMIN_TOKEN_ENV = "PHONEPI_CLUSTER_ADMIN_TOKEN";
+export const CLUSTER_STATUS_TOKEN_ENV = "PHONEPI_CLUSTER_STATUS_TOKEN";
+export const CLUSTER_CONTROL_COOLDOWN_MS = 2000;
+export const PEER_STATUS_MAX_BYTES = 65_536;
 
 const MAX_BODY = 64_000;
 const PEER_TIMEOUT_MS = 3000;
+
+const controlLastMs = new Map<string, number>();
 
 export interface ClusterHttpContext {
   config: ClusterConfig;
@@ -57,37 +72,83 @@ export interface ClusterHttpContext {
   readAuth?: ReadAuthState;
   env?: NodeJS.ProcessEnv;
   fetchPeer?: (server: ClusterServer, headers: Record<string, string>) => Promise<ServerStatus>;
+  postPeer?: (
+    server: ClusterServer,
+    path: string,
+    body: Record<string, unknown>,
+    headers: Record<string, string>
+  ) => Promise<{ status: number }>;
   log?: (line: string) => void;
+  nowMs?: () => number;
 }
 
 export function isClusterPath(pathname: string): boolean {
+  return isClusterGetPath(pathname) || isClusterControlPath(pathname);
+}
+
+export function isClusterGetPath(pathname: string): boolean {
   return (
     pathname === CLUSTER_STATUS_PATH ||
     pathname === CLUSTER_PATH ||
     pathname === CLUSTER_FAILOVER_PATH ||
-    pathname === `${CLUSTER_PATH}/pin` ||
-    pathname === `${CLUSTER_PATH}/promote` ||
-    pathname === `${CLUSTER_PATH}/demote` ||
-    pathname === `${CLUSTER_PATH}/texting-owner` ||
     pathname === PHONEPI_CLUSTER_STATUS_PATH
   );
 }
 
+export function isClusterControlPath(pathname: string): boolean {
+  return (
+    pathname === `${CLUSTER_PATH}/pin` ||
+    pathname === `${CLUSTER_PATH}/promote` ||
+    pathname === `${CLUSTER_PATH}/demote` ||
+    pathname === `${CLUSTER_PATH}/texting-owner`
+  );
+}
+
+export function clusterTokenFromHeaders(req: IncomingMessage): string | null {
+  return readTokenFromHttpRequest(req) || tokenFromHttpHeaders(req.headers);
+}
+
 export function authorizeClusterRequest(
   req: IncomingMessage,
-  options: { readAuth?: ReadAuthState; env?: NodeJS.ProcessEnv }
+  options: {
+    readAuth?: ReadAuthState;
+    env?: NodeJS.ProcessEnv;
+    write?: boolean;
+  }
 ): { ok: true; callerId: string } | { ok: false; status: number; text: string } {
   const env = options.env ?? process.env;
   const state = options.readAuth ?? loadReadAuth(env);
-  const provided =
-    readTokenFromHttpRequest(req) || tokenFromHttpRequest(req, env);
-  if (provided) {
-    const bot = matchReadBot(state, provided);
-    if (bot) return { ok: true, callerId: bot.id };
-    const ws = wsTokenFromEnv(env);
-    if (ws && tokenMatches(ws, provided)) return { ok: true, callerId: "ws" };
+  const provided = clusterTokenFromHeaders(req);
+  if (!provided) {
+    return { ok: false, status: 401, text: "Missing or invalid cluster token" };
   }
+
+  const admin = env[CLUSTER_ADMIN_TOKEN_ENV]?.trim();
+  const ws = wsTokenFromEnv(env);
+  const statusToken = env[CLUSTER_STATUS_TOKEN_ENV]?.trim();
+  const adminOk = Boolean(admin && tokenMatches(admin, provided));
+  const wsOk = Boolean(ws && tokenMatches(ws, provided));
+  const statusOk = Boolean(statusToken && tokenMatches(statusToken, provided));
+  const bot = matchReadBot(state, provided);
+
+  if (options.write) {
+    if (adminOk) return { ok: true, callerId: "admin" };
+    if (wsOk) return { ok: true, callerId: "ws" };
+    if (bot || statusOk) {
+      return { ok: false, status: 403, text: "Read token cannot change cluster control" };
+    }
+    return { ok: false, status: 401, text: "Missing or invalid cluster token" };
+  }
+
+  if (bot) return { ok: true, callerId: bot.id };
+  if (statusOk) return { ok: true, callerId: "status" };
+  if (adminOk) return { ok: true, callerId: "admin" };
+  if (wsOk) return { ok: true, callerId: "ws" };
   return { ok: false, status: 401, text: "Missing or invalid cluster token" };
+}
+
+export function resetClusterControlCooldownForTests(): void {
+  controlLastMs.clear();
 }
 
 export async function handleClusterRequest(
@@ -102,7 +163,8 @@ export async function handleClusterRequest(
     return false;
   }
 
-  const auth = authorizeClusterRequest(req, ctx);
+  const write = isClusterControlPath(pathname);
+  const auth = authorizeClusterRequest(req, { ...ctx, write });
   if (!auth.ok) {
     sendJson(res, auth.status, { text: auth.text, isError: true });
     return true;
@@ -139,6 +201,20 @@ export async function handleClusterRequest(
     return true;
   }
 
+  if (!ctx.config.selfId) {
+    sendJson(res, 503, {
+      text: "PHONEPI_SERVER_ID is required",
+      isError: true,
+    });
+    return true;
+  }
+
+  const now = ctx.nowMs?.() ?? Date.now();
+  if (!allowControl(auth.callerId, now, envFor(ctx))) {
+    sendJson(res, 429, { text: "Too many cluster control requests", isError: true });
+    return true;
+  }
+
   let body: Record<string, unknown>;
   try {
     body = await readJsonBody(req);
@@ -171,6 +247,7 @@ export async function handleClusterRequest(
       return true;
     }
     writePin(target, env);
+    auditControl({ action: pathname.slice(CLUSTER_PATH.length + 1), callerId: auth.callerId, target, status: 200, env, now });
     ctx.log?.(`cluster pin -> ${target} caller=${auth.callerId}`);
     const snapshot = await buildSnapshot(ctx, auth.callerId);
     sendJson(res, 200, { ok: true, ...snapshot } as unknown as Record<string, unknown>);
@@ -199,6 +276,7 @@ export async function handleClusterRequest(
       return true;
     }
     if (current === target) writePin("auto", env);
+    auditControl({ action: "demote", callerId: auth.callerId, target, status: 200, env, now });
     ctx.log?.(`cluster demote ${target} caller=${auth.callerId}`);
     const snapshot = await buildSnapshot(ctx, auth.callerId);
     sendJson(res, 200, { ok: true, ...snapshot } as unknown as Record<string, unknown>);
@@ -216,36 +294,58 @@ export async function handleClusterRequest(
       sendJson(res, 400, { text: "texting-owner needs a server id", isError: true });
       return true;
     }
+    const incoming = parseIncomingEpoch(body, target);
     const local = await buildLocalStatus(ctx);
     const snapshot = await buildSnapshot(ctx, auth.callerId);
     const running = snapshot.servers
       .filter((server) => server.bridge.connected || server.bridge.enabled)
       .map((server) => server.id);
-    try {
-      const result = await applyLocalTextingOwner({
+    const result = await applyLocalTextingOwner({
+      target,
+      config: ctx.config,
+      running,
+      confirm: true,
+      env,
+      inspect: () => local.bridge,
+      incoming,
+    });
+    if (!result.ok) {
+      auditControl({
+        action: "texting-owner",
+        callerId: auth.callerId,
         target,
-        config: ctx.config,
-        running,
-        confirm: true,
+        status: result.status,
         env,
-        inspect: () => local.bridge,
+        now,
       });
-      ctx.log?.(`cluster texting-owner -> ${target} caller=${auth.callerId}`);
       sendJson(res, result.status, {
-        ok: result.ok,
-        textingOwner: target,
-        plan: result.plan,
-        pairHint: result.pairHint,
-        error: result.error,
-        servers: (await buildSnapshot(ctx, auth.callerId)).servers,
-      });
-    } catch (err) {
-      sendJson(res, 500, {
-        text: err instanceof Error ? err.message : "texting owner transfer failed",
+        ok: false,
+        text: result.error || "texting owner transfer failed",
         isError: true,
         pairHint: PAIR_HINT,
       });
+      return true;
     }
+    if (!incoming && result.record) {
+      await pushOwnerToPeers(ctx, result.record);
+    }
+    auditControl({
+      action: "texting-owner",
+      callerId: auth.callerId,
+      target,
+      status: 200,
+      env,
+      now,
+    });
+    ctx.log?.(`cluster texting-owner -> ${target} caller=${auth.callerId}`);
+    sendJson(res, 200, {
+      ok: true,
+      textingOwner: target,
+      textingEpoch: result.record?.epoch ?? 0,
+      plan: result.plan,
+      pairHint: result.pairHint,
+      servers: (await buildSnapshot(ctx, auth.callerId)).servers,
+    });
     return true;
   }
 
@@ -255,15 +355,16 @@ export async function handleClusterRequest(
 export async function buildLocalStatus(ctx: ClusterHttpContext): Promise<ServerStatus> {
   const env = ctx.env ?? process.env;
   const bridge = await inspectBridgeAsync(env);
-  const owner = readTextingOwner(ctx.config.servers, env);
-  if (owner === ctx.config.selfId) bridge.enabled = true;
+  const record = readTextingOwnerRecord(ctx.config.servers, env);
+  if (record?.owner === ctx.config.selfId) bridge.enabled = true;
   return localStatus({
     config: ctx.config,
     phoneConnected: ctx.phoneConnected(),
     wsListening: ctx.wsListening(),
     bridge,
     pin: readPin(ctx.config.servers, env),
-    textingOwner: owner,
+    textingOwner: record?.owner ?? null,
+    textingEpoch: record?.epoch ?? 0,
   });
 }
 
@@ -273,12 +374,12 @@ export async function buildSnapshot(
 ): Promise<ClusterSnapshot> {
   const env = ctx.env ?? process.env;
   const local = await buildLocalStatus(ctx);
-  const headers = peerHeaders(env, callerId);
   const peers = await Promise.all(
     ctx.config.servers
       .filter((server) => server.id !== ctx.config.selfId)
-      .map((server) => fetchPeerStatus(server, ctx, headers))
+      .map((server) => fetchPeerStatus(server, ctx, statusHeaders(env, server.id)))
   );
+  void callerId;
   return aggregateCluster({
     config: ctx.config,
     local,
@@ -306,7 +407,7 @@ export function defaultClusterContext(options: {
 }
 
 export function extraHttpHosts(config: ClusterConfig, existing: string[]): string[] {
-  const extra = clusterHostAllowlist(config.servers);
+  const extra = ownHostAllowlist(config);
   const merged = [...existing];
   for (const host of extra) {
     if (!merged.includes(host)) merged.push(host);
@@ -325,26 +426,48 @@ function fetchPeerStatus(
   ctx: ClusterHttpContext,
   headers: Record<string, string>
 ): Promise<ServerStatus> {
+  const fallback = placeholderPeer(server, roleFor(ctx.config.servers, server.id));
   if (ctx.fetchPeer) {
-    return ctx.fetchPeer(server, headers).catch(() =>
-      placeholderPeer(server, roleFor(ctx.config.servers, server.id))
-    );
+    return ctx.fetchPeer(server, headers)
+      .then((row) => parsePeerStatus(row, server, ctx.config.servers) ?? fallback)
+      .catch(() => fallback);
   }
   const host = server.tailscaleIp || server.tailscaleName;
-  return httpGetJson(
-    host,
-    server.httpPort,
-    CLUSTER_STATUS_PATH,
-    headers
-  )
-    .then((json) => json as unknown as ServerStatus)
-    .catch(() => placeholderPeer(server, roleFor(ctx.config.servers, server.id)));
+  return httpGetJson(host, server.httpPort, CLUSTER_STATUS_PATH, headers)
+    .then((json) => parsePeerStatus(json, server, ctx.config.servers) ?? fallback)
+    .catch(() => fallback);
+}
+
+async function pushOwnerToPeers(
+  ctx: ClusterHttpContext,
+  record: TextingOwnerRecord
+): Promise<void> {
+  const env = ctx.env ?? process.env;
+  const body = { target: record.owner, epoch: record.epoch, confirm: true };
+  await Promise.all(
+    ctx.config.servers
+      .filter((server) => server.id !== ctx.config.selfId)
+      .map(async (server) => {
+        const headers = adminHeaders(env);
+        if (!headers.Authorization) return;
+        try {
+          if (ctx.postPeer) {
+            await ctx.postPeer(server, `${CLUSTER_PATH}/texting-owner`, body, headers);
+            return;
+          }
+          const host = server.tailscaleIp || server.tailscaleName;
+          await httpPostJson(host, server.httpPort, `${CLUSTER_PATH}/texting-owner`, body, headers);
+        } catch {
+          // best-effort replica; local epoch still holds
+        }
+      })
+  );
 }
 
 function httpGetJson(
   host: string,
   port: number,
-  path: string,
+  pathName: string,
   headers: Record<string, string>
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -352,14 +475,23 @@ function httpGetJson(
       {
         host,
         port,
-        path,
+        path: pathName,
         method: "GET",
         headers,
         timeout: PEER_TIMEOUT_MS,
       },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on("data", (chunk) => chunks.push(chunk as Buffer));
+        let size = 0;
+        res.on("data", (chunk) => {
+          size += (chunk as Buffer).length;
+          if (size > PEER_STATUS_MAX_BYTES) {
+            req.destroy();
+            reject(new Error("peer response too large"));
+            return;
+          }
+          chunks.push(chunk as Buffer);
+        });
         res.on("end", () => {
           if ((res.statusCode ?? 500) >= 400) {
             reject(new Error(`peer HTTP ${res.statusCode}`));
@@ -382,12 +514,110 @@ function httpGetJson(
   });
 }
 
-function peerHeaders(env: NodeJS.ProcessEnv, callerId: string): Record<string, string> {
-  const token = env.PHONEPI_READ_TOKEN?.trim() || env.PHONEPI_WS_TOKEN?.trim() || "";
+function httpPostJson(
+  host: string,
+  port: number,
+  pathName: string,
+  body: Record<string, unknown>,
+  headers: Record<string, string>
+): Promise<{ status: number }> {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = http.request(
+      {
+        host,
+        port,
+        path: pathName,
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+        },
+        timeout: PEER_TIMEOUT_MS,
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve({ status: res.statusCode ?? 0 }));
+      }
+    );
+    req.on("error", reject);
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new Error("peer timeout"));
+    });
+    req.end(payload);
+  });
+}
+
+function statusHeaders(env: NodeJS.ProcessEnv, peerId: string): Record<string, string> {
+  const specific = env[`${CLUSTER_STATUS_TOKEN_ENV}_${peerId.toUpperCase()}`]?.trim();
+  const shared = env[CLUSTER_STATUS_TOKEN_ENV]?.trim();
+  const token = specific || shared || "";
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  void callerId;
   return headers;
+}
+
+function adminHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
+  const token = env[CLUSTER_ADMIN_TOKEN_ENV]?.trim() || "";
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function parseIncomingEpoch(
+  body: Record<string, unknown>,
+  target: string
+): TextingOwnerRecord | null {
+  if (body.epoch == null) return null;
+  const epoch = Number(body.epoch);
+  if (!Number.isInteger(epoch) || epoch < 0) return null;
+  return { owner: target, epoch };
+}
+
+function envFor(ctx: ClusterHttpContext): NodeJS.ProcessEnv {
+  return ctx.env ?? process.env;
+}
+
+function allowControl(callerId: string, now: number, env: NodeJS.ProcessEnv): boolean {
+  const configured = Number(env.PHONEPI_CLUSTER_CONTROL_COOLDOWN_MS);
+  const cooldown =
+    Number.isFinite(configured) && configured >= 0
+      ? configured
+      : CLUSTER_CONTROL_COOLDOWN_MS;
+  if (cooldown === 0) return true;
+  const last = controlLastMs.get(callerId) ?? 0;
+  if (now - last < cooldown) return false;
+  controlLastMs.set(callerId, now);
+  return true;
+}
+
+function auditControl(options: {
+  action: string;
+  callerId: string;
+  target: string;
+  status: number;
+  env: NodeJS.ProcessEnv;
+  now: number;
+}): void {
+  try {
+    const dir = resolveBoxDir("PHONEPI_AUDIT_DIR", "audit", options.env);
+    const file = path.join(dir, "cluster.jsonl");
+    rotateJsonlIfNeeded(file);
+    atomicAppendLine(
+      file,
+      JSON.stringify({
+        ts: options.now,
+        caller: options.callerId,
+        action: options.action,
+        target: options.target,
+        status: options.status,
+      })
+    );
+  } catch {
+    // best-effort
+  }
 }
 
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {

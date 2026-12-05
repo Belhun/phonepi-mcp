@@ -17,7 +17,17 @@ import { DEFAULT_HTTP_PORT } from "./loopback-http.js";
 const env = process.env;
 const config = loadClusterConfig(env);
 const port = Number(env.PHONEPI_HTTP_PORT || DEFAULT_HTTP_PORT);
-const token = env.PHONEPI_READ_TOKEN?.trim() || env.PHONEPI_WS_TOKEN?.trim() || "";
+
+function cliToken(write: boolean): string {
+  const admin =
+    env.PHONEPI_CLUSTER_ADMIN_TOKEN?.trim() || env.PHONEPI_WS_TOKEN?.trim() || "";
+  if (write) return admin;
+  return (
+    env.PHONEPI_READ_TOKEN?.trim() ||
+    env.PHONEPI_CLUSTER_STATUS_TOKEN?.trim() ||
+    admin
+  );
+}
 
 function usage(code: number): never {
   console.error(`usage: phonepi-cluster status
@@ -46,7 +56,9 @@ function request(
         path: pathname,
         method,
         headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(cliToken(method !== "GET")
+            ? { Authorization: `Bearer ${cliToken(method !== "GET")}` }
+            : {}),
           ...(payload
             ? {
                 "Content-Type": "application/json",

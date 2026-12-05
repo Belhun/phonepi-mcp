@@ -1,9 +1,10 @@
 /**
  * Exactly one Google Messages / texting owner at a time.
  * Pairing stays a manual phone step; this only starts/stops the local bridge.
+ * Owner record is {owner, epoch} with a monotonic epoch; peers reject stale/split writes.
  */
 
-import { spawnSync } from "child_process";
+import { execFileSync } from "child_process";
 import fs from "fs";
 import net from "net";
 import os from "os";
@@ -12,14 +13,21 @@ import { fileURLToPath } from "url";
 import {
   ClusterConfig,
   ClusterConfigError,
-  writeTextingOwner,
+  TextingOwnerRecord,
+  readTextingOwnerRecord,
+  writeTextingOwnerRecord,
 } from "./cluster-config.js";
+import { phonepiHome } from "./atomic-file.js";
 import { BridgeState, emptyBridge } from "./cluster-status.js";
 
 export const BRIDGE_START_ENV = "PHONEPI_BRIDGE_START";
 export const BRIDGE_STOP_ENV = "PHONEPI_BRIDGE_STOP";
+export const BRIDGE_PIDFILE_ENV = "PHONEPI_BRIDGE_PIDFILE";
+export const BRIDGE_UNIT_ENV = "PHONEPI_BRIDGE_UNIT";
 export const BRIDGE_PORT_ENV = "OPENMESSAGES_PORT";
 export const DEFAULT_BRIDGE_PORT = 11042;
+export const GENERIC_BRIDGE_ERROR = "bridge command failed";
+export const GENERIC_TRANSFER_ERROR = "texting owner transfer failed";
 
 export const PAIR_HINT =
   "Google Messages pairs one computer at a time. After moving texting ownership, open Messages on the phone and pair this machine if it is not already paired. PhonePi does not automate re-pairing.";
@@ -30,6 +38,7 @@ export interface TextingTransferPlan {
   start: string[];
   pairHint: string;
   alreadyOwner: boolean;
+  epoch: number;
 }
 
 export type ConfirmResult<T> =
@@ -47,11 +56,45 @@ export function requireConfirm(body: { confirm?: unknown } | null): ConfirmResul
   return { ok: true, value: true };
 }
 
+export function nextOwnerRecord(
+  current: TextingOwnerRecord | null,
+  target: string
+): TextingOwnerRecord {
+  return { owner: target, epoch: (current?.epoch ?? 0) + 1 };
+}
+
+export function applyIncomingOwnerRecord(
+  local: TextingOwnerRecord | null,
+  incoming: TextingOwnerRecord
+): ConfirmResult<TextingOwnerRecord> {
+  if (!local) return { ok: true, value: incoming };
+  if (incoming.epoch > local.epoch) return { ok: true, value: incoming };
+  if (incoming.epoch === local.epoch && incoming.owner === local.owner) {
+    return { ok: true, value: incoming };
+  }
+  return {
+    ok: false,
+    status: 409,
+    error: incoming.epoch < local.epoch ? "stale owner epoch" : "owner conflict",
+  };
+}
+
+export function mayStartLocalBridge(
+  selfId: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+  servers: ClusterConfig["servers"] = []
+): boolean {
+  if (!selfId) return false;
+  const record = readTextingOwnerRecord(servers, env);
+  return record?.owner === selfId;
+}
+
 export function planTextingTransfer(options: {
   target: string;
   config: ClusterConfig;
   running: string[];
   confirm: boolean;
+  current?: TextingOwnerRecord | null;
 }): ConfirmResult<TextingTransferPlan> {
   if (!options.confirm) {
     return {
@@ -71,6 +114,9 @@ export function planTextingTransfer(options: {
   const stop = uniqueRunning.filter((id) => id !== options.target);
   const start =
     uniqueRunning.includes(options.target) ? [] : [options.target];
+  const current = options.current ?? null;
+  const alreadyOwner =
+    uniqueRunning.length === 1 && uniqueRunning[0] === options.target;
   return {
     ok: true,
     value: {
@@ -78,7 +124,8 @@ export function planTextingTransfer(options: {
       stop,
       start,
       pairHint: PAIR_HINT,
-      alreadyOwner: uniqueRunning.length === 1 && uniqueRunning[0] === options.target,
+      alreadyOwner,
+      epoch: alreadyOwner ? current?.epoch ?? 0 : (current?.epoch ?? 0) + 1,
     },
   };
 }
@@ -105,6 +152,7 @@ export function applyLocalTextingOwner(options: {
   inspect?: () => BridgeState;
   stopBridge?: () => Promise<void> | void;
   startBridge?: () => Promise<void> | void;
+  incoming?: TextingOwnerRecord | null;
 }): Promise<{
   ok: boolean;
   status: number;
@@ -112,8 +160,23 @@ export function applyLocalTextingOwner(options: {
   bridge?: BridgeState;
   error?: string;
   pairHint: string;
+  record?: TextingOwnerRecord;
 }> {
-  const planned = planTextingTransfer(options);
+  const env = options.env ?? process.env;
+  const current = readTextingOwnerRecord(options.config.servers, env);
+  if (options.incoming) {
+    const accepted = applyIncomingOwnerRecord(current, options.incoming);
+    if (!accepted.ok) {
+      return Promise.resolve({
+        ok: false,
+        status: accepted.status,
+        error: accepted.error,
+        pairHint: PAIR_HINT,
+      });
+    }
+    return applyAcceptedRecord(accepted.value, options, env);
+  }
+  const planned = planTextingTransfer({ ...options, current });
   if (!planned.ok) {
     return Promise.resolve({
       ok: false,
@@ -122,43 +185,79 @@ export function applyLocalTextingOwner(options: {
       pairHint: PAIR_HINT,
     });
   }
-  const env = options.env ?? process.env;
-  writeTextingOwner(options.target, options.config.servers, env);
-  return applyPlan(planned.value, options.config.selfId, {
-    stopBridge: options.stopBridge ?? (() => stopLocalBridge(env)),
-    startBridge: options.startBridge ?? (() => startLocalBridge(env)),
-    inspect: options.inspect ?? (() => inspectBridge(env)),
-  });
+  const next = { owner: options.target, epoch: planned.value.epoch };
+  return applyAcceptedRecord(next, options, env, planned.value);
 }
 
-async function applyPlan(
-  plan: TextingTransferPlan,
-  selfId: string,
-  actions: {
-    stopBridge: () => Promise<void> | void;
-    startBridge: () => Promise<void> | void;
-    inspect: () => BridgeState;
-  }
+async function applyAcceptedRecord(
+  record: TextingOwnerRecord,
+  options: {
+    target: string;
+    config: ClusterConfig;
+    running: string[];
+    inspect?: () => BridgeState;
+    stopBridge?: () => Promise<void> | void;
+    startBridge?: () => Promise<void> | void;
+  },
+  env: NodeJS.ProcessEnv,
+  plan?: TextingTransferPlan
 ): Promise<{
   ok: boolean;
   status: number;
-  plan: TextingTransferPlan;
-  bridge: BridgeState;
+  plan?: TextingTransferPlan;
+  bridge?: BridgeState;
+  error?: string;
   pairHint: string;
+  record?: TextingOwnerRecord;
 }> {
-  if (plan.stop.includes(selfId)) {
-    await actions.stopBridge();
+  const selfId = options.config.selfId;
+  const value =
+    plan ??
+    (() => {
+      const planned = planTextingTransfer({
+        target: record.owner,
+        config: options.config,
+        running: options.running,
+        confirm: true,
+        current: record,
+      });
+      if (planned.ok) return planned.value;
+      return {
+        target: record.owner,
+        stop: selfId && selfId !== record.owner ? [selfId] : [],
+        start: selfId === record.owner ? [selfId] : [],
+        pairHint: PAIR_HINT,
+        alreadyOwner: false,
+        epoch: record.epoch,
+      };
+    })();
+  const stopBridge = options.stopBridge ?? (() => stopLocalBridge(env));
+  const startBridge =
+    options.startBridge ?? (() => startLocalBridge(env, { force: true }));
+  try {
+    if (selfId && (value.stop.includes(selfId) || record.owner !== selfId)) {
+      await stopBridge();
+    }
+    if (selfId && value.start.includes(selfId) && record.owner === selfId) {
+      await startBridge();
+    }
+    writeTextingOwnerRecord(record, options.config.servers, env);
+    return {
+      ok: true,
+      status: 200,
+      plan: { ...value, epoch: record.epoch },
+      bridge: (options.inspect ?? (() => inspectBridge(env)))(),
+      pairHint: PAIR_HINT,
+      record,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 500,
+      error: GENERIC_TRANSFER_ERROR,
+      pairHint: PAIR_HINT,
+    };
   }
-  if (plan.start.includes(selfId)) {
-    await actions.startBridge();
-  }
-  return {
-    ok: true,
-    status: 200,
-    plan,
-    bridge: actions.inspect(),
-    pairHint: plan.pairHint,
-  };
 }
 
 export function inspectBridge(env: NodeJS.ProcessEnv = process.env): BridgeState {
@@ -173,8 +272,6 @@ export function inspectBridge(env: NodeJS.ProcessEnv = process.env): BridgeState
     fs.existsSync(path.join(repoRoot(), "messages-bridge", "phonepi-gmessages")) ||
     fs.existsSync("/workspace/phonepi-linux/get-texts.sh");
   const port = bridgePort(env);
-  // connected is filled by the caller when they await portCheck; sync inspect
-  // only reports files. Use inspectBridgeAsync for the port.
   void port;
   return state;
 }
@@ -201,37 +298,94 @@ export async function stopLocalBridge(
 ): Promise<void> {
   const cmd = env[BRIDGE_STOP_ENV]?.trim();
   if (cmd) {
-    runShell(cmd);
+    runArgv(cmd);
     return;
   }
-  const port = bridgePort(env);
-  await closePort(port);
+  const unit = env[BRIDGE_UNIT_ENV]?.trim();
+  if (unit) {
+    stopUnit(unit);
+    return;
+  }
+  stopPidfile(env);
 }
 
 export async function startLocalBridge(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options: { force?: boolean; selfId?: string | null; servers?: ClusterConfig["servers"] } = {}
 ): Promise<void> {
+  if (!options.force) {
+    const allowed = mayStartLocalBridge(
+      options.selfId ?? null,
+      env,
+      options.servers ?? []
+    );
+    if (!allowed) {
+      throw new ClusterConfigError(GENERIC_BRIDGE_ERROR);
+    }
+  }
   const cmd = env[BRIDGE_START_ENV]?.trim();
   if (cmd) {
-    runShell(cmd);
+    runArgv(cmd);
     return;
   }
-  throw new ClusterConfigError(
-    `no ${BRIDGE_START_ENV} set; start the Google Messages bridge on this machine, then pair it on the phone`
-  );
+  throw new ClusterConfigError(GENERIC_BRIDGE_ERROR);
 }
 
 function repoRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
 
-function runShell(cmd: string): void {
-  const result = spawnSync("/bin/bash", ["-lc", cmd], {
-    stdio: "ignore",
-    timeout: 30_000,
-  });
-  if (result.status !== 0) {
-    throw new ClusterConfigError("bridge command failed");
+function runArgv(cmd: string): void {
+  const parts = cmd.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    throw new ClusterConfigError(GENERIC_BRIDGE_ERROR);
+  }
+  try {
+    execFileSync(parts[0], parts.slice(1), {
+      stdio: "ignore",
+      timeout: 30_000,
+      shell: false,
+    });
+  } catch {
+    throw new ClusterConfigError(GENERIC_BRIDGE_ERROR);
+  }
+}
+
+function stopUnit(unit: string): void {
+  if (!/^[a-zA-Z0-9@._:-]+$/.test(unit)) {
+    throw new ClusterConfigError(GENERIC_BRIDGE_ERROR);
+  }
+  try {
+    execFileSync("systemctl", ["stop", unit], {
+      stdio: "ignore",
+      timeout: 15_000,
+      shell: false,
+    });
+  } catch {
+    try {
+      execFileSync("systemctl", ["--user", "stop", unit], {
+        stdio: "ignore",
+        timeout: 15_000,
+        shell: false,
+      });
+    } catch {
+      throw new ClusterConfigError(GENERIC_BRIDGE_ERROR);
+    }
+  }
+}
+
+function stopPidfile(env: NodeJS.ProcessEnv): void {
+  const file =
+    env[BRIDGE_PIDFILE_ENV]?.trim() ||
+    path.join(phonepiHome(env), "gmessages.pid");
+  if (!fs.existsSync(file)) return;
+  try {
+    const raw = fs.readFileSync(file, "utf8").trim();
+    const pid = Number(raw);
+    if (!Number.isInteger(pid) || pid <= 1) return;
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // already gone
   }
 }
 
@@ -247,8 +401,4 @@ function portOpen(port: number, host = "127.0.0.1"): Promise<boolean> {
     });
     socket.on("error", () => resolve(false));
   });
-}
-
-async function closePort(port: number): Promise<void> {
-  spawnSync("fuser", ["-k", `${port}/tcp`], { stdio: "ignore", timeout: 5000 });
 }

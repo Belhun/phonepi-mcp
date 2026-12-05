@@ -4,7 +4,6 @@
  */
 
 import fs from "fs";
-import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { isLoopbackHost, isTailscaleHost } from "./bind-host.js";
@@ -12,6 +11,8 @@ import { phonepiHome } from "./atomic-file.js";
 
 export const CLUSTER_CONFIG_ENV = "PHONEPI_CLUSTER_CONFIG";
 export const SERVER_ID_ENV = "PHONEPI_SERVER_ID";
+export const TAILNET_SUFFIX_ENV = "PHONEPI_TAILNET_SUFFIX";
+export const DEFAULT_TAILNET_SUFFIX = "tailcbcc46.ts.net";
 export const PIN_FILE_NAME = "failover-pin";
 export const TEXTING_OWNER_FILE_NAME = "texting-owner";
 export const CLUSTER_IDS = ["hp", "dell", "box"] as const;
@@ -30,8 +31,14 @@ export interface ClusterServer {
 
 export interface ClusterConfig {
   servers: ClusterServer[];
-  selfId: string;
+  /** Set from PHONEPI_SERVER_ID. Null when missing or not in the server list. */
+  selfId: string | null;
   source: string;
+}
+
+export interface TextingOwnerRecord {
+  owner: string;
+  epoch: number;
 }
 
 export class ClusterConfigError extends Error {
@@ -70,7 +77,10 @@ export const DEFAULT_CLUSTER_SERVERS: ClusterServer[] = [
   },
 ];
 
-export function parseClusterServers(raw: unknown): ClusterServer[] {
+export function parseClusterServers(
+  raw: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): ClusterServer[] {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ClusterConfigError("cluster config must be an object");
   }
@@ -81,7 +91,7 @@ export function parseClusterServers(raw: unknown): ClusterServer[] {
   const servers: ClusterServer[] = [];
   const seen = new Set<string>();
   for (const item of serversRaw) {
-    const server = parseServer(item, servers.length);
+    const server = parseServer(item, servers.length, env);
     if (seen.has(server.id)) {
       throw new ClusterConfigError(`duplicate server id ${server.id}`);
     }
@@ -119,33 +129,26 @@ export function parsePinTarget(
 
 export function resolveSelfId(
   servers: ClusterServer[],
-  env: NodeJS.ProcessEnv = process.env,
-  hostname: string = os.hostname()
-): string {
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
   const fromEnv = env[SERVER_ID_ENV]?.trim().toLowerCase();
-  if (fromEnv && servers.some((server) => server.id === fromEnv)) return fromEnv;
-  const host = hostname.trim().toLowerCase();
-  for (const server of servers) {
-    if (host === server.id) return server.id;
-    if (host === server.name.toLowerCase()) return server.id;
-    const magic = server.tailscaleName.split(".")[0]?.toLowerCase();
-    if (magic && (host === magic || host.startsWith(`${magic}.`))) return server.id;
-  }
-  return servers[0].id;
+  if (!fromEnv) return null;
+  if (servers.some((server) => server.id === fromEnv)) return fromEnv;
+  return null;
 }
 
 export function loadClusterConfig(
   env: NodeJS.ProcessEnv = process.env,
-  options: { readFile?: (path: string) => string; hostname?: string } = {}
+  options: { readFile?: (path: string) => string } = {}
 ): ClusterConfig {
   const readFile = options.readFile ?? ((file) => fs.readFileSync(file, "utf8"));
   const candidates = configPaths(env);
   for (const file of candidates) {
     try {
-      const parsed = parseClusterServers(JSON.parse(readFile(file)));
+      const parsed = parseClusterServers(JSON.parse(readFile(file)), env);
       return {
         servers: parsed,
-        selfId: resolveSelfId(parsed, env, options.hostname),
+        selfId: resolveSelfId(parsed, env),
         source: file,
       };
     } catch (err) {
@@ -158,7 +161,7 @@ export function loadClusterConfig(
   }
   return {
     servers: DEFAULT_CLUSTER_SERVERS,
-    selfId: resolveSelfId(DEFAULT_CLUSTER_SERVERS, env, options.hostname),
+    selfId: resolveSelfId(DEFAULT_CLUSTER_SERVERS, env),
     source: "built-in",
   };
 }
@@ -201,18 +204,63 @@ export function writePin(
   atomicWrite(file, `${target}\n`);
 }
 
+export function parseTextingOwnerRecord(
+  raw: string,
+  servers: ClusterServer[]
+): TextingOwnerRecord | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { owner?: unknown; epoch?: unknown };
+      const owner = parsePinTarget(String(parsed.owner ?? ""), servers);
+      const epoch = Number(parsed.epoch);
+      if (!owner || owner === "auto") return null;
+      if (!Number.isInteger(epoch) || epoch < 0) return null;
+      return { owner, epoch };
+    } catch {
+      return null;
+    }
+  }
+  const owner = parsePinTarget(trimmed, servers);
+  if (!owner || owner === "auto") return null;
+  return { owner, epoch: 0 };
+}
+
+export function readTextingOwnerRecord(
+  servers: ClusterServer[],
+  env: NodeJS.ProcessEnv = process.env,
+  readFile: (path: string) => string = (file) => fs.readFileSync(file, "utf8")
+): TextingOwnerRecord | null {
+  try {
+    return parseTextingOwnerRecord(readFile(textingOwnerFilePath(env)), servers);
+  } catch {
+    return null;
+  }
+}
+
 export function readTextingOwner(
   servers: ClusterServer[],
   env: NodeJS.ProcessEnv = process.env,
   readFile: (path: string) => string = (file) => fs.readFileSync(file, "utf8")
 ): string | null {
-  try {
-    const parsed = parsePinTarget(readFile(textingOwnerFilePath(env)), servers);
-    if (!parsed || parsed === "auto") return null;
-    return parsed;
-  } catch {
-    return null;
+  return readTextingOwnerRecord(servers, env, readFile)?.owner ?? null;
+}
+
+export function writeTextingOwnerRecord(
+  record: TextingOwnerRecord,
+  servers: ClusterServer[],
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  if (!servers.some((server) => server.id === record.owner)) {
+    throw new ClusterConfigError(`unknown texting owner ${record.owner}`);
   }
+  if (!Number.isInteger(record.epoch) || record.epoch < 0) {
+    throw new ClusterConfigError("invalid texting owner epoch");
+  }
+  const file = textingOwnerFilePath(env);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  atomicWrite(file, `${JSON.stringify({ owner: record.owner, epoch: record.epoch })}\n`);
 }
 
 export function writeTextingOwner(
@@ -220,20 +268,21 @@ export function writeTextingOwner(
   servers: ClusterServer[],
   env: NodeJS.ProcessEnv = process.env
 ): void {
-  if (!servers.some((server) => server.id === target)) {
-    throw new ClusterConfigError(`unknown texting owner ${target}`);
-  }
-  const file = textingOwnerFilePath(env);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  atomicWrite(file, `${target}\n`);
+  const current = readTextingOwnerRecord(servers, env);
+  writeTextingOwnerRecord(
+    { owner: target, epoch: current?.epoch ?? 0 },
+    servers,
+    env
+  );
 }
 
-export function clusterHostAllowlist(servers: ClusterServer[]): string[] {
+/** Hostnames this machine may present on its Tailscale HTTP listener. */
+export function ownHostAllowlist(config: ClusterConfig): string[] {
+  const self = config.servers.find((server) => server.id === config.selfId);
+  if (!self) return [];
   const hosts: string[] = [];
-  for (const server of servers) {
-    if (server.tailscaleName) hosts.push(server.tailscaleName.toLowerCase());
-    if (server.tailscaleIp) hosts.push(server.tailscaleIp);
-  }
+  if (self.tailscaleName) hosts.push(self.tailscaleName.toLowerCase());
+  if (self.tailscaleIp) hosts.push(self.tailscaleIp);
   return hosts;
 }
 
@@ -242,7 +291,11 @@ export function repoClusterConfigPath(): string {
   return path.resolve(here, "..", "..", "config", "cluster.json");
 }
 
-function parseServer(item: unknown, index: number): ClusterServer {
+function parseServer(
+  item: unknown,
+  index: number,
+  env: NodeJS.ProcessEnv
+): ClusterServer {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
     throw new ClusterConfigError(`servers[${index}] must be an object`);
   }
@@ -253,9 +306,9 @@ function parseServer(item: unknown, index: number): ClusterServer {
   }
   const name = stringField(record, "name", index);
   const tailscaleName = stringField(record, "tailscaleName", index).toLowerCase();
-  if (!tailscaleName.endsWith(".ts.net") && !isLoopbackHost(tailscaleName)) {
+  if (!isAllowedMagicDns(tailscaleName, env) && !isLoopbackHost(tailscaleName)) {
     throw new ClusterConfigError(
-      `servers[${index}].tailscaleName must be a MagicDNS name`
+      `servers[${index}].tailscaleName must be a MagicDNS name on ${tailnetSuffix(env)}`
     );
   }
   let tailscaleIp: string | null = null;
@@ -328,4 +381,14 @@ function isMissingFile(err: unknown): boolean {
       "code" in err &&
       (err as { code?: string }).code === "ENOENT"
   );
+}
+
+function tailnetSuffix(env: NodeJS.ProcessEnv): string {
+  const raw = env[TAILNET_SUFFIX_ENV]?.trim().toLowerCase().replace(/^\./, "");
+  return raw || DEFAULT_TAILNET_SUFFIX;
+}
+
+function isAllowedMagicDns(name: string, env: NodeJS.ProcessEnv): boolean {
+  const suffix = tailnetSuffix(env);
+  return name === suffix || name.endsWith(`.${suffix}`);
 }

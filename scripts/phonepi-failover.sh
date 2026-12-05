@@ -11,7 +11,7 @@ PY="${PHONEPI_FAILOVER_PY:-$PP/venv/bin/python}"
 running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; }
 ensure_venv() {
   if ! "$PY" -c 'import paramiko, socks' 2>/dev/null; then
-    python3 -m venv "$PP/venv" && "$PP/venv/bin/pip" install -q paramiko pysocks
+    python3 -m venv "$PP/venv" && "$PP/venv/bin/pip" install -q --require-hashes -r "$SCRIPT_DIR/failover-requirements.txt"
   fi
 }
 cmd_run() {

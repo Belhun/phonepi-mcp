@@ -10,8 +10,8 @@
 #     bot API (127.0.0.1:11045) is not ok; start the failover front on 127.0.0.1:11043
 #     (HP > Dell > box). Refuse to start if ~/.phonepi/env or PHONEPI_WS_TOKEN is missing.
 #     Health uses PHONEPI_HTTP_PORT (box 11045, HP default 11043).
-#  6) Start the read-only Google Messages bridge (127.0.0.1:11042) if it's down.
-#     Only this machine should own the bridge (one texting owner).
+#  6) Start the read-only Google Messages bridge (127.0.0.1:11042) if it's down
+#     AND this machine is the texting owner. OPENMESSAGES_READONLY=1.
 set -uo pipefail
 umask 077
 TS_VERSION="${TS_VERSION:-1.104.1}"
@@ -26,6 +26,66 @@ LOCK=/tmp/phonepi-restore.lock
 TSK="${TS_AUTHKEY:-}"; unset TS_AUTHKEY
 log() { echo "[restore $(date +%H:%M:%S)] $*"; }
 ts() { /usr/local/bin/tailscale --socket="$SOCK" "$@"; }
+front_failover() {
+  python3 -c '
+import json, os, sys, urllib.request
+env_path, mode = sys.argv[1], sys.argv[2]
+token = ""
+if os.path.isfile(env_path):
+    for line in open(env_path):
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:]
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip().strip("\"").strip("'"'"'")
+        if k in ("PHONEPI_CLUSTER_ADMIN_TOKEN", "PHONEPI_READ_TOKEN", "PHONEPI_WS_TOKEN") and v and not token:
+            token = v
+req = urllib.request.Request("http://127.0.0.1:11043/api/failover")
+req.add_header("Host", "127.0.0.1:11043")
+if token:
+    req.add_header("Authorization", "Bearer " + token)
+try:
+    body = urllib.request.urlopen(req, timeout=3).read()
+except Exception:
+    sys.exit(1)
+if mode == "check":
+    sys.exit(0)
+s = json.loads(body)
+print("active=%s (%s)" % (s.get("active"), s.get("reason")))
+' "$PP/env" "$1"
+}
+owns_texting() {
+  python3 -c '
+import json, os, sys
+pp = sys.argv[1]
+sid = os.environ.get("PHONEPI_SERVER_ID", "").strip().lower()
+env_path = os.path.join(pp, "env")
+if not sid and os.path.isfile(env_path):
+    for line in open(env_path):
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:]
+        if line.startswith("PHONEPI_SERVER_ID="):
+            sid = line.split("=", 1)[1].strip().strip("\"").strip("'"'"'").lower()
+path = os.path.join(pp, "texting-owner")
+if not sid:
+    sys.exit(1)
+try:
+    raw = open(path).read().strip()
+except Exception:
+    sys.exit(1)
+if raw.startswith("{"):
+    try:
+        owner = str(json.loads(raw).get("owner") or "").lower()
+    except Exception:
+        sys.exit(1)
+else:
+    owner = raw.lower()
+sys.exit(0 if owner == sid else 1)
+' "$PP"
+}
 
 exec 9>"$LOCK"
 flock -n 9 || { log "another restore is running; exiting"; exit 0; }
@@ -115,14 +175,21 @@ log "box server: $(curl -fsS -m 3 "$health_url" 2>/dev/null | python3 -c 'import
 if ! "$REPO/scripts/phonepi-failover.sh" status 2>/dev/null | grep -q "failover running"; then
   rm -f "$PP/failover-watchdog.pid" "$PP/failover.pid"
   "$REPO/scripts/phonepi-failover.sh" start >/dev/null 2>&1 9>&- || log "failover front did not start"
-  for _ in $(seq 1 20); do curl -fsS -m 2 http://127.0.0.1:11043/api/failover >/dev/null 2>&1 && break; sleep 1; done
+  for _ in $(seq 1 20); do
+    front_failover check && break
+    sleep 1
+  done
 fi
-log "failover: $(curl -fsS -m 3 http://127.0.0.1:11043/api/failover 2>/dev/null | python3 -c 'import sys,json; s=json.load(sys.stdin); print("active=%s (%s)" % (s.get("active"), s.get("reason")))' 2>/dev/null || echo DOWN)"
+log "failover: $(front_failover status 2>/dev/null || echo DOWN)"
 
 # 6) Google Messages bridge (read-only, loopback). Same launch as get-texts.sh -status.
 if [[ -x "$GM_DIR/get-texts.sh" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null; then
-  log "starting read-only gmessages bridge"
-  (cd "$GM_DIR" && env -u OPENMESSAGES_READONLY timeout 60 ./get-texts.sh -status </dev/null >/dev/null 2>&1 9>&-) || log "gmessages bridge did not start (re-pair needed?)"
+  if owns_texting; then
+    log "starting read-only gmessages bridge"
+    (cd "$GM_DIR" && OPENMESSAGES_READONLY=1 timeout 60 ./get-texts.sh -status </dev/null >/dev/null 2>&1 9>&-) || log "gmessages bridge did not start (re-pair needed?)"
+  else
+    log "gmessages bridge: not starting (this machine is not the texting owner)"
+  fi
 fi
 (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null && log "gmessages bridge: listening" || log "gmessages bridge: down"
 /workspace/phonepi/scripts/start-send-gateway.sh start >/dev/null 2>&1 9>&- || log "send gateway did not start"
