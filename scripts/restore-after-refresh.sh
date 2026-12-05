@@ -10,8 +10,10 @@
 #     bot API (127.0.0.1:11045) is not ok; start the failover front on 127.0.0.1:11043
 #     (HP > Dell > box). Refuse to start if ~/.phonepi/env or PHONEPI_WS_TOKEN is missing.
 #     Health uses PHONEPI_HTTP_PORT (box 11045, HP default 11043).
-#  6) Start the read-only Google Messages bridge (127.0.0.1:11042) if it's down
-#     AND this machine is the texting owner. OPENMESSAGES_READONLY=1.
+#  6) Start the Google Messages bridge (127.0.0.1:11042) if it's down AND this
+#     machine is the texting owner. Do not set OPENMESSAGES_READONLY: the send
+#     gateway (11044) forwards send_message through that same bridge. Write
+#     ~/.phonepi/gmessages.pid so cluster stop can signal it.
 set -uo pipefail
 umask 077
 TS_VERSION="${TS_VERSION:-1.104.1}"
@@ -58,33 +60,110 @@ print("active=%s (%s)" % (s.get("active"), s.get("reason")))
 }
 owns_texting() {
   python3 -c '
-import json, os, sys
-pp = sys.argv[1]
+import json, os, sys, urllib.request
+pp, port = sys.argv[1], sys.argv[2]
 sid = os.environ.get("PHONEPI_SERVER_ID", "").strip().lower()
 env_path = os.path.join(pp, "env")
-if not sid and os.path.isfile(env_path):
+token = ""
+if os.path.isfile(env_path):
     for line in open(env_path):
         line = line.strip()
         if line.startswith("export "):
             line = line[7:]
-        if line.startswith("PHONEPI_SERVER_ID="):
-            sid = line.split("=", 1)[1].strip().strip("\"").strip("'"'"'").lower()
-path = os.path.join(pp, "texting-owner")
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        v = v.strip().strip("\"").strip("'"'"'")
+        if k == "PHONEPI_SERVER_ID" and v and not sid:
+            sid = v.lower()
+        if k in ("PHONEPI_CLUSTER_ADMIN_TOKEN", "PHONEPI_CLUSTER_STATUS_TOKEN", "PHONEPI_READ_TOKEN", "PHONEPI_WS_TOKEN") and v and not token:
+            token = v
 if not sid:
     sys.exit(1)
+owner = ""
 try:
-    raw = open(path).read().strip()
+    req = urllib.request.Request("http://127.0.0.1:%s/api/cluster" % port)
+    req.add_header("Host", "127.0.0.1:%s" % port)
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    body = json.loads(urllib.request.urlopen(req, timeout=3).read())
+    best_epoch = -1
+    for row in body.get("servers") or []:
+        epoch = row.get("textingEpoch")
+        name = str(row.get("textingOwner") or "").lower()
+        if not name:
+            continue
+        n = int(epoch) if isinstance(epoch, int) or (isinstance(epoch, str) and str(epoch).isdigit()) else 0
+        if n > best_epoch:
+            best_epoch = n
+            owner = name
+    if not owner:
+        owner = str(body.get("textingOwner") or "").lower()
 except Exception:
-    sys.exit(1)
-if raw.startswith("{"):
+    owner = ""
+if not owner:
     try:
-        owner = str(json.loads(raw).get("owner") or "").lower()
+        raw = open(os.path.join(pp, "texting-owner")).read().strip()
     except Exception:
         sys.exit(1)
-else:
-    owner = raw.lower()
+    if raw.startswith("{"):
+        try:
+            rec = json.loads(raw)
+            owner = str(rec.get("owner") or "").lower()
+        except Exception:
+            sys.exit(1)
+    else:
+        owner = raw.lower()
 sys.exit(0 if owner == sid else 1)
-' "$PP"
+' "$PP" "$http_port"
+}
+write_bridge_pid() {
+  python3 -c '
+import glob, os, sys
+port = 11042
+hexport = "%04X" % port
+inode = None
+for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        lines = open(path)
+    except OSError:
+        continue
+    next(lines, None)
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 10 or parts[3] != "0A":
+            continue
+        if parts[1].split(":")[-1].upper() == hexport:
+            inode = parts[9]
+            break
+    if inode:
+        break
+if not inode or inode == "0":
+    sys.exit(1)
+needle = "socket:[%s]" % inode
+for fd in glob.glob("/proc/[0-9]*/fd/[0-9]*"):
+    try:
+        if os.readlink(fd) != needle:
+            continue
+        pid = fd.split("/")[2]
+        path = os.path.join(os.path.expanduser("~/.phonepi"), "gmessages.pid")
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(pid + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        sys.exit(0)
+    except OSError:
+        continue
+sys.exit(1)
+'
+}
+bridge_start_cmd() {
+  local cmd=""
+  if [[ -f "$PP/env" && -r "$PP/env" ]]; then
+    cmd=$(sed -n 's/^\(export \)\{0,1\}PHONEPI_BRIDGE_START=//p' "$PP/env" | tail -1 | tr -d '"' | tr -d "'")
+  fi
+  printf "%s" "$cmd"
 }
 
 exec 9>"$LOCK"
@@ -182,16 +261,28 @@ if ! "$REPO/scripts/phonepi-failover.sh" status 2>/dev/null | grep -q "failover 
 fi
 log "failover: $(front_failover status 2>/dev/null || echo DOWN)"
 
-# 6) Google Messages bridge (read-only, loopback). Same launch as get-texts.sh -status.
-if [[ -x "$GM_DIR/get-texts.sh" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null; then
-  if owns_texting; then
-    log "starting read-only gmessages bridge"
-    (cd "$GM_DIR" && OPENMESSAGES_READONLY=1 timeout 60 ./get-texts.sh -status </dev/null >/dev/null 2>&1 9>&-) || log "gmessages bridge did not start (re-pair needed?)"
-  else
-    log "gmessages bridge: not starting (this machine is not the texting owner)"
+# 6) Google Messages bridge (loopback). Same launch as get-texts.sh -status.
+# The PhonePi Node watchdog above is the phone server; it is not gated on
+# texting ownership. Bridge start, PHONEPI_BRIDGE_START, and the send gateway are.
+if owns_texting; then
+  if [[ -x "$GM_DIR/get-texts.sh" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null; then
+    log "starting gmessages bridge (send-capable; send gateway uses 11042)"
+    (cd "$GM_DIR" && env -u OPENMESSAGES_READONLY timeout 60 ./get-texts.sh -status </dev/null >/dev/null 2>&1 9>&-) || log "gmessages bridge did not start (re-pair needed?)"
   fi
+  start_cmd=$(bridge_start_cmd)
+  if [[ -n "$start_cmd" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null; then
+    log "starting PHONEPI_BRIDGE_START"
+    ( $start_cmd </dev/null >/dev/null 2>&1 9>&- ) || log "PHONEPI_BRIDGE_START did not start"
+  fi
+  write_bridge_pid || log "gmessages pidfile not written"
+  if [[ -x /workspace/phonepi/scripts/start-send-gateway.sh ]]; then
+    /workspace/phonepi/scripts/start-send-gateway.sh start >/dev/null 2>&1 9>&- || log "send gateway did not start"
+  elif [[ -x "$REPO/scripts/start-send-gateway.sh" ]]; then
+    "$REPO/scripts/start-send-gateway.sh" start >/dev/null 2>&1 9>&- || log "send gateway did not start"
+  fi
+else
+  log "not texting owner: skipping gmessages bridge, PHONEPI_BRIDGE_START, and send gateway"
 fi
 (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null && log "gmessages bridge: listening" || log "gmessages bridge: down"
-/workspace/phonepi/scripts/start-send-gateway.sh start >/dev/null 2>&1 9>&- || log "send gateway did not start"
 (exec 3<>/dev/tcp/127.0.0.1/11044) 2>/dev/null && log "send gateway: listening" || log "send gateway: down"
 exit 0

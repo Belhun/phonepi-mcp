@@ -8,7 +8,11 @@ import { startLoopbackHttp } from "../dist/loopback-http.js";
 import { TEST_READ_AUTH, TEST_READ_TOKEN, readHeaders } from "./read-auth-fixture.js";
 import { parseClusterServers, readTextingOwnerRecord } from "../dist/cluster-config.js";
 import { emptyBridge, parsePeerStatus } from "../dist/cluster-status.js";
-import { resetClusterControlCooldownForTests } from "../dist/cluster-http.js";
+import {
+  parseClusterSecret,
+  requireClusterSecrets,
+  resetClusterControlCooldownForTests,
+} from "../dist/cluster-http.js";
 
 const TEST_WS_TOKEN = "cluster-ws-token-must-be-32-chars";
 const TEST_ADMIN_TOKEN = "cluster-admin-token-32-chars-ok!";
@@ -118,24 +122,27 @@ async function withApi(fn, extra = {}) {
         PHONEPI_CLUSTER_CONTROL_COOLDOWN_MS: "0",
         ...extra.env,
       },
-      fetchPeer: async (server) => ({
-        id: "hp",
-        name: "spoofed",
-        role: "primary",
-        tailscaleName: server.tailscaleName,
-        tailscaleIp: server.tailscaleIp,
-        httpPort: server.httpPort,
-        version: "1.0.30",
-        buildCommit: "peer",
-        uptimeSeconds: 1,
-        up: server.id === "dell",
-        phoneConnected: false,
-        wsListening: server.id === "dell",
-        self: false,
-        textingOwner: "hp",
-        textingEpoch: 1,
-        bridge: emptyBridge(),
-      }),
+      fetchPeer:
+        extra.fetchPeer ??
+        (async (server) => ({
+          id: "hp",
+          name: "spoofed",
+          role: "primary",
+          tailscaleName: server.tailscaleName,
+          tailscaleIp: server.tailscaleIp,
+          httpPort: server.httpPort,
+          version: "1.0.30",
+          buildCommit: "peer",
+          uptimeSeconds: 1,
+          up: server.id === "dell",
+          phoneConnected: false,
+          wsListening: server.id === "dell",
+          self: false,
+          textingOwner: "hp",
+          textingEpoch: 1,
+          bridge: emptyBridge(),
+        })),
+      postPeer: extra.postPeer ?? (async () => ({ status: 200 })),
     },
   });
   assert.ok(started);
@@ -201,7 +208,8 @@ test("POST pin/promote/texting-owner require confirm: true", async () => {
     assert.match(move.json.pairHint, /pairs one computer/);
     const owner = readTextingOwnerRecord(servers, { HOME: home });
     assert.equal(owner.owner, "box");
-    assert.equal(owner.epoch, 1);
+    assert.equal(owner.epoch, 2);
+    assert.equal(move.json.textingEpoch, 2);
     void TEST_READ_TOKEN;
   });
 });
@@ -277,6 +285,114 @@ test("cluster control cooldown is per caller", async () => {
     },
     { env: { PHONEPI_CLUSTER_CONTROL_COOLDOWN_MS: "60000" } }
   );
+});
+
+test("WS token cannot pin once an admin token is set", async () => {
+  await withApi(async (port, home) => {
+    const pin = await request(port, "/api/cluster/pin", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TEST_WS_TOKEN}` },
+      body: { target: "dell", confirm: true },
+    });
+    assert.equal(pin.status, 403);
+    const audit = fs.readFileSync(
+      path.join(home, ".phonepi", "audit", "cluster.jsonl"),
+      "utf8"
+    );
+    assert.match(audit, /"status":403/);
+  });
+});
+
+test("control 401 is audited", async () => {
+  await withApi(async (port, home) => {
+    const denied = await request(port, "/api/cluster/pin", {
+      method: "POST",
+      body: { target: "dell", confirm: true },
+    });
+    assert.equal(denied.status, 401);
+    const audit = fs.readFileSync(
+      path.join(home, ".phonepi", "audit", "cluster.jsonl"),
+      "utf8"
+    );
+    assert.match(audit, /"status":401/);
+  });
+});
+
+test("texting-owner is 409 when a peer is unreachable unless force", async () => {
+  await withApi(
+    async (port) => {
+      const blocked = await request(port, "/api/cluster/texting-owner", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: { target: "dell", confirm: true },
+      });
+      assert.equal(blocked.status, 409);
+      const forced = await request(port, "/api/cluster/texting-owner", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: { target: "dell", confirm: true, force: true },
+      });
+      assert.equal(forced.status, 200);
+    },
+    {
+      fetchPeer: async () => {
+        throw new Error("down");
+      },
+    }
+  );
+});
+
+test("texting-owner is 207 when a replica push fails unless force", async () => {
+  await withApi(
+    async (port) => {
+      const failed = await request(port, "/api/cluster/texting-owner", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: { target: "dell", confirm: true },
+      });
+      assert.equal(failed.status, 207);
+      assert.equal(failed.json.ok, false);
+      const forced = await request(port, "/api/cluster/texting-owner", {
+        method: "POST",
+        headers: adminHeaders(),
+        body: { target: "box", confirm: true, force: true },
+      });
+      assert.equal(forced.status, 200);
+      assert.ok(Array.isArray(failed.json.peers));
+    },
+    {
+      postPeer: async () => ({ status: 500 }),
+    }
+  );
+});
+
+test("cluster secrets reject short and placeholder values", () => {
+  assert.equal(parseClusterSecret("short").ok, false);
+  assert.equal(parseClusterSecret("please-changeme-this-token-is-long").ok, false);
+  assert.equal(parseClusterSecret(TEST_ADMIN_TOKEN).ok, true);
+  const weak = requireClusterSecrets({
+    PHONEPI_CLUSTER_ADMIN_TOKEN: "not-long-enough",
+  });
+  assert.equal(weak.ok, false);
+  const missing = requireClusterSecrets({});
+  assert.equal(missing.ok, true);
+});
+
+test("incoming owner epoch jump is capped", async () => {
+  await withApi(async (port) => {
+    const first = await request(port, "/api/cluster/texting-owner", {
+      method: "POST",
+      headers: adminHeaders(),
+      body: { target: "dell", confirm: true },
+    });
+    assert.equal(first.status, 200);
+    const jump = await request(port, "/api/cluster/texting-owner", {
+      method: "POST",
+      headers: adminHeaders(),
+      body: { target: "box", epoch: 50000, confirm: true },
+    });
+    assert.equal(jump.status, 409);
+  });
 });
 
 test("peer status is keyed by the configured server, not the peer-reported id", () => {

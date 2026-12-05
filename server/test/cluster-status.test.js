@@ -207,6 +207,24 @@ test("aggregation fills unreachable peers and flags a texting conflict", () => {
   assert.equal(owners.conflict, true);
 });
 
+test("intended texting owner follows the highest epoch, not list order", () => {
+  const owners = textingOwnersFromStatus([
+    {
+      id: "hp",
+      bridge: emptyBridge(),
+      textingOwner: "hp",
+      textingEpoch: 1,
+    },
+    {
+      id: "box",
+      bridge: emptyBridge(),
+      textingOwner: "box",
+      textingEpoch: 7,
+    },
+  ]);
+  assert.equal(owners.intended, "box");
+});
+
 test("peer-reported id cannot replace a configured server row", () => {
   const local = localStatus({
     config: { servers, selfId: "hp", source: "test" },

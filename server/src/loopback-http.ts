@@ -58,6 +58,7 @@ import {
   handleClusterRequest,
   isClusterGetPath,
   isClusterPath,
+  warnClusterSecrets,
 } from "./cluster-http.js";
 import { loadClusterConfig } from "./cluster-config.js";
 
@@ -169,6 +170,7 @@ export function startLoopbackHttp(
 ): Promise<LoopbackHttpHandle | null> {
   const log = options.log ?? ((line: string) => console.error(line));
   const env = options.env ?? process.env;
+  warnClusterSecrets(env, log);
   const handler = (
     req: IncomingMessage,
     res: ServerResponse,
@@ -932,6 +934,7 @@ function clusterContextFrom(options: StartLoopbackHttpOptions): ClusterHttpConte
     readAuth: cluster?.readAuth ?? options.readAuth,
     env: cluster?.env ?? env,
     fetchPeer: cluster?.fetchPeer,
+    postPeer: cluster?.postPeer,
     log: cluster?.log ?? options.log,
   };
 }

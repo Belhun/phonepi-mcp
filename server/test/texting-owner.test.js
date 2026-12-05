@@ -8,11 +8,16 @@ import {
   PAIR_HINT,
   applyIncomingOwnerRecord,
   applyLocalTextingOwner,
+  reconcileOwnerRecord,
   assertExclusiveOwner,
+  hasBridgeStopMethod,
   mayStartLocalBridge,
+  pidCmdlineLooksLikeBridge,
   planTextingTransfer,
   requireConfirm,
+  stopLocalBridge,
 } from "../dist/texting-owner.js";
+import { nextOwnerEpoch } from "../dist/cluster-config.js";
 
 const config = {
   source: "test",
@@ -137,6 +142,43 @@ test("bridge start is refused when this machine is not the owner", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "phonepi-owner-"));
   const env = { HOME: home };
   assert.equal(mayStartLocalBridge("hp", env, config.servers), false);
+});
+
+test("incoming epoch more than 1000 ahead of local is refused", () => {
+  const jump = applyIncomingOwnerRecord({ owner: "hp", epoch: 2 }, { owner: "dell", epoch: 2002 });
+  assert.equal(jump.ok, false);
+  assert.equal(jump.status, 409);
+});
+
+test("next owner epoch is max(local, peers)+1", () => {
+  assert.equal(nextOwnerEpoch(3, [1, 9, 4]), 10);
+  assert.equal(nextOwnerEpoch(0, []), 1);
+});
+
+test("reconcile prefers the highest peer epoch over a stale local file", () => {
+  const reconciled = reconcileOwnerRecord({ owner: "box", epoch: 1 }, [
+    { textingOwner: "hp", textingEpoch: 4 },
+    { error: "unreachable" },
+  ]);
+  assert.equal(reconciled.owner, "hp");
+  assert.equal(reconciled.epoch, 4);
+});
+
+test("stop fails loudly when no stop method is configured", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "phonepi-owner-"));
+  const env = { HOME: home };
+  assert.equal(hasBridgeStopMethod(env), false);
+  await assert.rejects(() => stopLocalBridge(env), /no bridge stop method/);
+  assert.equal(pidCmdlineLooksLikeBridge(process.pid), false);
+  const result = await applyLocalTextingOwner({
+    target: "dell",
+    config,
+    running: ["hp"],
+    confirm: true,
+    env,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(readTextingOwner(config.servers, env), null);
 });
 
 test("owner file is not written if the bridge start fails", async () => {

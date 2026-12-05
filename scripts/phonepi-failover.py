@@ -17,9 +17,10 @@ A request that already reached a backend is never replayed.
 Logs carry method, path, status and backend only. Never headers or bodies.
 State (no secrets): ~/.phonepi/failover-state.json.
 Pin: ~/.phonepi/failover-pin containing hp|dell|box.
-GET /api/failover and GET /api/cluster need a header token and a loopback Host.
-The original Host is forwarded. Snapshots omit connect/disconnect times.
-SSH uses RejectPolicy and a pre-seeded known_hosts file.
+GET /api/failover, GET /api/cluster, and GET /api/health need a header token
+and a single loopback Host. After that check, Host is rewritten to
+127.0.0.1:<backend httpPort> so the box (11045) is not 403'd. Snapshots omit
+connect/disconnect times. SSH uses RejectPolicy and a pre-seeded known_hosts file.
 """
 import hashlib, hmac, http.client, http.server, json, os, socketserver, sys, threading, time
 
@@ -46,6 +47,7 @@ HOP = {
     "upgrade",
     "te",
     "trailer",
+    "host",
 }
 
 DEFAULT_SERVERS = [
@@ -208,7 +210,7 @@ def open_conn(backend):
 def get_health(backend):
     try:
         c = open_conn(backend)
-        c.request("GET", "/api/health")
+        c.request("GET", "/api/health", headers={"Host": backend_host_header(backend)})
         r = c.getresponse()
         body = r.read()
         c.close()
@@ -476,20 +478,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not host_ok(self):
             return self._send(403, {"error": "Forbidden host"})
         path = self.path
-        if path.split("?")[0] in ("/api/failover", "/api/cluster"):
+        routed = path.split("?")[0]
+        if routed in ("/api/failover", "/api/cluster", "/api/health"):
             if not token_ok(provided_token(self)):
                 return self._send(401, {"error": "Missing or invalid token"})
-            return self._send(200, public_snapshot(ROUTER.active()[1]))
+            if routed in ("/api/failover", "/api/cluster"):
+                return self._send(200, public_snapshot(ROUTER.active()[1]))
         n = int(self.headers.get("Content-Length") or 0)
         if n > 2 * 1024 * 1024:
             return self._send(413, {"error": "body too large"})
         body = self.rfile.read(n) if n else None
-        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
         first, st = ROUTER.active()
         rest = [sid for sid in ORDER if sid != first and (st.get(sid) or {}).get("up")]
         order = [first] + rest
         last_err = None
         for backend in order:
+            headers = {
+                k: v
+                for k, v in self.headers.items()
+                if k.lower() not in HOP
+            }
+            headers["Host"] = backend_host_header(backend)
             try:
                 conn = open_conn(backend)
             except Exception as e:
@@ -504,10 +513,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 log("%s %s -> %s error after send %s" % (self.command, path.split("?")[0], backend, type(e).__name__))
                 return self._send(502, {"error": "PhonePi backend %s failed mid-request" % backend}, backend)
             conn.close()
-            if path.split("?")[0] == "/api/health" and r.status == 200:
+            if routed == "/api/health" and r.status == 200:
                 try:
                     h = json.loads(data)
-                    h["servedBy"] = backend
                     h.pop("lastConnectedAt", None)
                     h.pop("lastDisconnectedAt", None)
                     data = json.dumps(h).encode()
@@ -537,10 +545,24 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 128
 
 
+def host_values(headers):
+    if hasattr(headers, "get_all"):
+        return [h.strip() for h in (headers.get_all("Host") or []) if h and h.strip()]
+    raw = headers.get("Host")
+    return [raw.strip()] if raw and raw.strip() else []
+
+
+def backend_host_header(backend):
+    spec = BY_ID.get(backend) or {}
+    port = int(spec.get("httpPort") or 11043)
+    return "127.0.0.1:%d" % port
+
+
 def host_ok(handler):
-    raw = (handler.headers.get("Host") or "").strip().lower()
-    if not raw:
+    hosts = host_values(handler.headers)
+    if len(hosts) != 1:
         return False
+    raw = hosts[0].lower()
     host = raw.rsplit("]", 1)[0] + "]" if raw.startswith("[") else raw.split(":", 1)[0]
     if host not in ALLOWED_HOSTS:
         return False
@@ -633,6 +655,33 @@ if __name__ == "__main__":
             {"hp": {"up": True, "lastConnectedAt": "secret", "phoneConnected": True}}
         )
         assert "lastConnectedAt" not in snap["hp"]
+        assert backend_host_header("box") == "127.0.0.1:%s" % DEFAULT_SERVERS[2]["httpPort"]
+        assert backend_host_header("hp") == "127.0.0.1:11043"
+
+        class H:
+            def __init__(self, hosts, origin=None):
+                self._hosts = hosts
+                self._origin = origin
+
+            def get_all(self, name):
+                if name.lower() == "host":
+                    return list(self._hosts)
+                return []
+
+            def get(self, name, default=None):
+                if name.lower() == "origin":
+                    return self._origin
+                if name.lower() == "host":
+                    return self._hosts[-1] if self._hosts else default
+                return default
+
+        class Req:
+            def __init__(self, hosts, origin=None):
+                self.headers = H(hosts, origin)
+
+        assert host_ok(Req(["127.0.0.1:11043"]))
+        assert not host_ok(Req(["127.0.0.1:11043", "evil.example"]))
+        assert not host_ok(Req([]))
         print("ok")
         sys.exit(0)
     main()

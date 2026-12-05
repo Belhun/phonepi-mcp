@@ -65,7 +65,7 @@ import { createPhoneWebSocketServer } from "./phone-ws.js";
 import { createPhoneVerifyClient, requireWsTokenForListen } from "./ws-token.js";
 import { loadReadAuth } from "./read-auth.js";
 import { BindHostError, resolveWsHost } from "./bind-host.js";
-import { handleClusterRequest } from "./cluster-http.js";
+import { handleClusterRequest, requireClusterSecrets } from "./cluster-http.js";
 import { loadClusterConfig } from "./cluster-config.js";
 import {
   GET_LOCATION_SCHEMA,
@@ -1903,6 +1903,11 @@ try {
 const listenAuth = requireWsTokenForListen(wsHost, process.env);
 if (!listenAuth.ok) {
   console.error(listenAuth.message);
+  process.exit(1);
+}
+const clusterSecrets = requireClusterSecrets(process.env);
+if (!clusterSecrets.ok) {
+  console.error(clusterSecrets.message);
   process.exit(1);
 }
 if (listenAuth.token == null) {

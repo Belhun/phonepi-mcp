@@ -7,7 +7,7 @@
  *   phonepi-cluster pin hp|dell|box|auto --confirm
  *   phonepi-cluster promote <id> --confirm
  *   phonepi-cluster demote <id> --confirm
- *   phonepi-cluster texting-owner <id> --confirm
+ *   phonepi-cluster texting-owner <id> --confirm [--force]
  */
 
 import http from "http";
@@ -19,13 +19,14 @@ const config = loadClusterConfig(env);
 const port = Number(env.PHONEPI_HTTP_PORT || DEFAULT_HTTP_PORT);
 
 function cliToken(write: boolean): string {
-  const admin =
-    env.PHONEPI_CLUSTER_ADMIN_TOKEN?.trim() || env.PHONEPI_WS_TOKEN?.trim() || "";
-  if (write) return admin;
+  const admin = env.PHONEPI_CLUSTER_ADMIN_TOKEN?.trim() || "";
+  if (write) return admin || env.PHONEPI_WS_TOKEN?.trim() || "";
   return (
     env.PHONEPI_READ_TOKEN?.trim() ||
     env.PHONEPI_CLUSTER_STATUS_TOKEN?.trim() ||
-    admin
+    admin ||
+    env.PHONEPI_WS_TOKEN?.trim() ||
+    ""
   );
 }
 
@@ -34,7 +35,7 @@ function usage(code: number): never {
        phonepi-cluster pin hp|dell|box|auto --confirm
        phonepi-cluster promote <id> --confirm
        phonepi-cluster demote <id> --confirm
-       phonepi-cluster texting-owner <id> --confirm`);
+       phonepi-cluster texting-owner <id> --confirm [--force]`);
   process.exit(code);
 }
 
@@ -148,8 +149,12 @@ async function main(): Promise<void> {
           : cmd === "demote"
             ? "/api/cluster/demote"
             : "/api/cluster/texting-owner";
-    const res = await request(path, "POST", { target, confirm: true });
-    if (res.status >= 400) {
+    const res = await request(path, "POST", {
+      target,
+      confirm: true,
+      force: argv.includes("--force"),
+    });
+    if (res.status >= 400 || res.status === 207) {
       console.error(res.json.text ?? res.json.error ?? `HTTP ${res.status}`);
       if (res.json.pairHint) console.error(String(res.json.pairHint));
       process.exit(1);

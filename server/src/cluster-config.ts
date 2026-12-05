@@ -247,6 +247,78 @@ export function readTextingOwner(
   return readTextingOwnerRecord(servers, env, readFile)?.owner ?? null;
 }
 
+export const MAX_OWNER_EPOCH_JUMP = 1000;
+
+export function nextOwnerEpoch(localEpoch: number, peerEpochs: number[]): number {
+  return Math.max(localEpoch, 0, ...peerEpochs) + 1;
+}
+
+export function epochJumpTooLarge(localEpoch: number, incomingEpoch: number): boolean {
+  return incomingEpoch > localEpoch + MAX_OWNER_EPOCH_JUMP;
+}
+
+export function textingOwnerLockPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(phonepiHome(env), "texting-owner.lock");
+}
+
+export async function withTextingOwnerLock<T>(
+  env: NodeJS.ProcessEnv,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  const lockPath = textingOwnerLockPath(env);
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + 35_000;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      try {
+        fs.writeFileSync(fd, `${process.pid}\n`);
+        return await fn();
+      } finally {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // already closed
+        }
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // raced
+        }
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") throw err;
+      if (Date.now() > deadline) {
+        throw new ClusterConfigError("texting owner lock timeout");
+      }
+      stealStaleOwnerLock(lockPath);
+      await sleep(50);
+    }
+  }
+}
+
+function stealStaleOwnerLock(lockPath: string): void {
+  try {
+    const pid = Number(fs.readFileSync(lockPath, "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 1) {
+      fs.unlinkSync(lockPath);
+      return;
+    }
+    try {
+      process.kill(pid, 0);
+    } catch {
+      fs.unlinkSync(lockPath);
+    }
+  } catch {
+    // retry
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function writeTextingOwnerRecord(
   record: TextingOwnerRecord,
   servers: ClusterServer[],

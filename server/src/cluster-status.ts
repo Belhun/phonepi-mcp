@@ -173,13 +173,28 @@ export function pickActive(
 }
 
 export function textingOwnersFromStatus(
-  servers: Array<{ id: string; bridge: BridgeState; textingOwner?: string | null }>
+  servers: Array<{
+    id: string;
+    bridge: BridgeState;
+    textingOwner?: string | null;
+    textingEpoch?: number;
+  }>
 ): { running: string[]; intended: string | null; conflict: boolean } {
   const running = servers
     .filter((server) => server.bridge.connected || server.bridge.enabled)
     .map((server) => server.id);
-  const intended =
-    servers.map((server) => server.textingOwner).find((id) => id) ?? null;
+  let intended: string | null = null;
+  let bestEpoch = -1;
+  for (const server of servers) {
+    const owner = server.textingOwner;
+    if (!owner) continue;
+    const epoch = Number(server.textingEpoch);
+    const n = Number.isInteger(epoch) && epoch >= 0 ? epoch : 0;
+    if (n > bestEpoch) {
+      bestEpoch = n;
+      intended = owner;
+    }
+  }
   return {
     running,
     intended,

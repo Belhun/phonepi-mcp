@@ -1,7 +1,7 @@
 /**
  * Authenticated cluster status and control on the loopback HTTP API.
  * GET /api/status, GET /api/cluster, POST /api/cluster/{pin,promote,demote,texting-owner}.
- * Destructive POSTs need confirm: true and an admin/WS token. Never logs tokens.
+ * Destructive POSTs need confirm: true and an admin token (WS only if admin is unset). Never logs tokens.
  */
 
 import http from "http";
@@ -35,6 +35,7 @@ import {
   PAIR_HINT,
   applyLocalTextingOwner,
   inspectBridgeAsync,
+  reconcileOwnerRecord,
   requireConfirm,
 } from "./texting-owner.js";
 import {
@@ -43,7 +44,13 @@ import {
   readTokenFromHttpRequest,
   type ReadAuthState,
 } from "./read-auth.js";
-import { tokenFromHttpHeaders, tokenMatches, wsTokenFromEnv } from "./ws-token.js";
+import {
+  MIN_WS_TOKEN_CHARS,
+  tokenFromHttpHeaders,
+  tokenMatches,
+  wsTokenFromEnv,
+} from "./ws-token.js";
+import { tokenContainsWeakMarker } from "./weak-token.js";
 import { isLoopbackHost, isTailscaleHost } from "./bind-host.js";
 import {
   atomicAppendLine,
@@ -59,6 +66,12 @@ export const CLUSTER_ADMIN_TOKEN_ENV = "PHONEPI_CLUSTER_ADMIN_TOKEN";
 export const CLUSTER_STATUS_TOKEN_ENV = "PHONEPI_CLUSTER_STATUS_TOKEN";
 export const CLUSTER_CONTROL_COOLDOWN_MS = 2000;
 export const PEER_STATUS_MAX_BYTES = 65_536;
+
+export interface PeerPushResult {
+  id: string;
+  status: number;
+  error?: string;
+}
 
 const MAX_BODY = 64_000;
 const PEER_TIMEOUT_MS = 3000;
@@ -108,12 +121,57 @@ export function clusterTokenFromHeaders(req: IncomingMessage): string | null {
   return readTokenFromHttpRequest(req) || tokenFromHttpHeaders(req.headers);
 }
 
+export function parseClusterSecret(
+  raw: string | undefined | null
+): { ok: true; token: string } | { ok: false; reason: "missing" | "weak" } {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return { ok: false, reason: "missing" };
+  if (trimmed.length < MIN_WS_TOKEN_CHARS || tokenContainsWeakMarker(trimmed)) {
+    return { ok: false, reason: "weak" };
+  }
+  return { ok: true, token: trimmed };
+}
+
+const CLUSTER_SECRET_KEYS = [
+  CLUSTER_ADMIN_TOKEN_ENV,
+  CLUSTER_STATUS_TOKEN_ENV,
+  `${CLUSTER_STATUS_TOKEN_ENV}_HP`,
+  `${CLUSTER_STATUS_TOKEN_ENV}_DELL`,
+  `${CLUSTER_STATUS_TOKEN_ENV}_BOX`,
+] as const;
+
+export function warnClusterSecrets(
+  env: NodeJS.ProcessEnv = process.env,
+  log: (line: string) => void = console.error
+): void {
+  for (const key of CLUSTER_SECRET_KEYS) {
+    const parsed = parseClusterSecret(env[key]);
+    if (parsed.ok || parsed.reason === "missing") continue;
+    log(`${key} is too short or looks like a placeholder`);
+  }
+}
+
+export function requireClusterSecrets(
+  env: NodeJS.ProcessEnv = process.env
+): { ok: true } | { ok: false; message: string } {
+  for (const key of CLUSTER_SECRET_KEYS) {
+    const parsed = parseClusterSecret(env[key]);
+    if (parsed.ok || parsed.reason === "missing") continue;
+    return {
+      ok: false,
+      message: `${key} must be at least ${MIN_WS_TOKEN_CHARS} characters and not a placeholder`,
+    };
+  }
+  return { ok: true };
+}
+
 export function authorizeClusterRequest(
   req: IncomingMessage,
   options: {
     readAuth?: ReadAuthState;
     env?: NodeJS.ProcessEnv;
     write?: boolean;
+    replica?: boolean;
   }
 ): { ok: true; callerId: string } | { ok: false; status: number; text: string } {
   const env = options.env ?? process.env;
@@ -123,16 +181,25 @@ export function authorizeClusterRequest(
     return { ok: false, status: 401, text: "Missing or invalid cluster token" };
   }
 
-  const admin = env[CLUSTER_ADMIN_TOKEN_ENV]?.trim();
+  const adminRaw = env[CLUSTER_ADMIN_TOKEN_ENV];
+  const adminParsed = parseClusterSecret(adminRaw);
+  const statusParsed = parseClusterSecret(env[CLUSTER_STATUS_TOKEN_ENV]);
   const ws = wsTokenFromEnv(env);
-  const statusToken = env[CLUSTER_STATUS_TOKEN_ENV]?.trim();
-  const adminOk = Boolean(admin && tokenMatches(admin, provided));
+  const adminOk = adminParsed.ok && tokenMatches(adminParsed.token, provided);
   const wsOk = Boolean(ws && tokenMatches(ws, provided));
-  const statusOk = Boolean(statusToken && tokenMatches(statusToken, provided));
+  const statusOk = statusParsed.ok && tokenMatches(statusParsed.token, provided);
   const bot = matchReadBot(state, provided);
+  const adminSet = Boolean(adminRaw?.trim());
 
   if (options.write) {
     if (adminOk) return { ok: true, callerId: "admin" };
+    if (options.replica && statusOk) return { ok: true, callerId: "status" };
+    if (adminSet) {
+      if (bot || statusOk || wsOk) {
+        return { ok: false, status: 403, text: "Read token cannot change cluster control" };
+      }
+      return { ok: false, status: 401, text: "Missing or invalid cluster token" };
+    }
     if (wsOk) return { ok: true, callerId: "ws" };
     if (bot || statusOk) {
       return { ok: false, status: 403, text: "Read token cannot change cluster control" };
@@ -164,8 +231,19 @@ export async function handleClusterRequest(
   }
 
   const write = isClusterControlPath(pathname);
-  const auth = authorizeClusterRequest(req, { ...ctx, write });
+  const replicaPath = pathname === `${CLUSTER_PATH}/texting-owner`;
+  const auth = authorizeClusterRequest(req, { ...ctx, write, replica: replicaPath });
   if (!auth.ok) {
+    if (write) {
+      auditControl({
+        action: pathname.slice(CLUSTER_PATH.length + 1) || pathname,
+        callerId: "unknown",
+        target: "",
+        status: auth.status,
+        env: envFor(ctx),
+        now: ctx.nowMs?.() ?? Date.now(),
+      });
+    }
     sendJson(res, auth.status, { text: auth.text, isError: true });
     return true;
   }
@@ -211,6 +289,14 @@ export async function handleClusterRequest(
 
   const now = ctx.nowMs?.() ?? Date.now();
   if (!allowControl(auth.callerId, now, envFor(ctx))) {
+    auditControl({
+      action: pathname.slice(CLUSTER_PATH.length + 1) || pathname,
+      callerId: auth.callerId,
+      target: "",
+      status: 429,
+      env: envFor(ctx),
+      now,
+    });
     sendJson(res, 429, { text: "Too many cluster control requests", isError: true });
     return true;
   }
@@ -295,8 +381,42 @@ export async function handleClusterRequest(
       return true;
     }
     const incoming = parseIncomingEpoch(body, target);
+    if (auth.callerId === "status" && !incoming) {
+      sendJson(res, 403, {
+        text: "Read token cannot change cluster control",
+        isError: true,
+      });
+      return true;
+    }
     const local = await buildLocalStatus(ctx);
     const snapshot = await buildSnapshot(ctx, auth.callerId);
+    const peers = snapshot.servers.filter((server) => server.id !== ctx.config.selfId);
+    const unreachable = peers.filter((server) => server.error === "unreachable");
+    const force = body.force === true;
+    if (!incoming && unreachable.length > 0 && !force) {
+      auditControl({
+        action: "texting-owner",
+        callerId: auth.callerId,
+        target,
+        status: 409,
+        env,
+        now,
+      });
+      sendJson(res, 409, {
+        ok: false,
+        text: "peers unreachable",
+        isError: true,
+        peers: unreachable.map((server) => ({ id: server.id, error: server.error })),
+        pairHint: PAIR_HINT,
+      });
+      return true;
+    }
+    const peerEpochs = peers
+      .filter((server) => server.error !== "unreachable")
+      .map((server) => Number(server.textingEpoch))
+      .filter((epoch) => Number.isInteger(epoch) && epoch >= 0);
+    const localRecord = readTextingOwnerRecord(ctx.config.servers, env);
+    const reconciled = reconcileOwnerRecord(localRecord, peers);
     const running = snapshot.servers
       .filter((server) => server.bridge.connected || server.bridge.enabled)
       .map((server) => server.id);
@@ -308,6 +428,8 @@ export async function handleClusterRequest(
       env,
       inspect: () => local.bridge,
       incoming,
+      peerEpochs,
+      reconciled,
     });
     if (!result.ok) {
       auditControl({
@@ -326,24 +448,30 @@ export async function handleClusterRequest(
       });
       return true;
     }
+    let peerResults: PeerPushResult[] = [];
     if (!incoming && result.record) {
-      await pushOwnerToPeers(ctx, result.record);
+      peerResults = await pushOwnerToPeers(ctx, result.record);
     }
+    const pushFailed = peerResults.some(
+      (row) => row.status !== 200 && row.status !== 409
+    );
+    const status = pushFailed && !force ? 207 : 200;
     auditControl({
       action: "texting-owner",
       callerId: auth.callerId,
       target,
-      status: 200,
+      status,
       env,
       now,
     });
     ctx.log?.(`cluster texting-owner -> ${target} caller=${auth.callerId}`);
-    sendJson(res, 200, {
-      ok: true,
+    sendJson(res, status, {
+      ok: status === 200,
       textingOwner: target,
       textingEpoch: result.record?.epoch ?? 0,
       plan: result.plan,
       pairHint: result.pairHint,
+      peers: peerResults,
       servers: (await buildSnapshot(ctx, auth.callerId)).servers,
     });
     return true;
@@ -441,24 +569,38 @@ function fetchPeerStatus(
 async function pushOwnerToPeers(
   ctx: ClusterHttpContext,
   record: TextingOwnerRecord
-): Promise<void> {
+): Promise<PeerPushResult[]> {
   const env = ctx.env ?? process.env;
   const body = { target: record.owner, epoch: record.epoch, confirm: true };
-  await Promise.all(
+  return Promise.all(
     ctx.config.servers
       .filter((server) => server.id !== ctx.config.selfId)
       .map(async (server) => {
-        const headers = adminHeaders(env);
-        if (!headers.Authorization) return;
+        const headers = statusHeaders(env, server.id);
+        if (!headers.Authorization) {
+          return { id: server.id, status: 0, error: "no status token" };
+        }
         try {
           if (ctx.postPeer) {
-            await ctx.postPeer(server, `${CLUSTER_PATH}/texting-owner`, body, headers);
-            return;
+            const posted = await ctx.postPeer(
+              server,
+              `${CLUSTER_PATH}/texting-owner`,
+              body,
+              headers
+            );
+            return { id: server.id, status: posted.status };
           }
           const host = server.tailscaleIp || server.tailscaleName;
-          await httpPostJson(host, server.httpPort, `${CLUSTER_PATH}/texting-owner`, body, headers);
+          const posted = await httpPostJson(
+            host,
+            server.httpPort,
+            `${CLUSTER_PATH}/texting-owner`,
+            body,
+            headers
+          );
+          return { id: server.id, status: posted.status };
         } catch {
-          // best-effort replica; local epoch still holds
+          return { id: server.id, status: 0, error: "unreachable" };
         }
       })
   );
@@ -551,16 +693,11 @@ function httpPostJson(
 }
 
 function statusHeaders(env: NodeJS.ProcessEnv, peerId: string): Record<string, string> {
-  const specific = env[`${CLUSTER_STATUS_TOKEN_ENV}_${peerId.toUpperCase()}`]?.trim();
-  const shared = env[CLUSTER_STATUS_TOKEN_ENV]?.trim();
-  const token = specific || shared || "";
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
-function adminHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
-  const token = env[CLUSTER_ADMIN_TOKEN_ENV]?.trim() || "";
+  const specific = parseClusterSecret(
+    env[`${CLUSTER_STATUS_TOKEN_ENV}_${peerId.toUpperCase()}`]
+  );
+  const shared = parseClusterSecret(env[CLUSTER_STATUS_TOKEN_ENV]);
+  const token = specific.ok ? specific.token : shared.ok ? shared.token : "";
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
