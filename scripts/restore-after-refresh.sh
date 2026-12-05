@@ -6,10 +6,12 @@
 #     (survives refresh; box-owned so the home sync can copy it).
 #  3) If logged out and TS_AUTHKEY is set: tailscale up --hostname=grokbot-box with the key.
 #  4) tailscale serve --https=443 -> 127.0.0.1:11041.
-#  5) Rebuild server/dist if missing; start the watchdog if /api/health is not ok.
-#     Refuse to start if ~/.phonepi/env or PHONEPI_WS_TOKEN is missing.
+#  5) Rebuild server/dist if missing; start the watchdog if the box server's own
+#     bot API (127.0.0.1:11045) is not ok; start the failover front on 127.0.0.1:11043
+#     (HP > Dell > box). Refuse to start if ~/.phonepi/env or PHONEPI_WS_TOKEN is missing.
 #     Health uses PHONEPI_HTTP_PORT (box 11045, HP default 11043).
 #  6) Start the read-only Google Messages bridge (127.0.0.1:11042) if it's down.
+#     Only this machine should own the bridge (one texting owner).
 set -uo pipefail
 umask 077
 TS_VERSION="${TS_VERSION:-1.104.1}"
@@ -91,6 +93,9 @@ if [[ -f "$PP/env" && -r "$PP/env" ]]; then
   fi
 fi
 health_url="http://127.0.0.1:${http_port}/api/health"
+if [[ ! -f "$PP/cluster.json" && -f "$REPO/config/cluster.json" ]]; then
+  install -m 600 "$REPO/config/cluster.json" "$PP/cluster.json"
+fi
 
 if [[ ! -f "$REPO/server/dist/index.js" ]]; then
   log "building server/dist"
@@ -106,7 +111,13 @@ elif ! curl -fsS -m 3 "$health_url" 2>/dev/null | grep -q '"ok":true'; then
   fi
   for _ in $(seq 1 20); do curl -fsS -m 2 "$health_url" 2>/dev/null | grep -q '"ok":true' && break; sleep 1; done
 fi
-log "health: $(curl -fsS -m 3 "$health_url" 2>/dev/null | python3 -c 'import sys,json; h=json.load(sys.stdin); print("ok" if h.get("ok") else "NOT ok", "phoneConnected=%s" % h.get("phoneConnected"))' 2>/dev/null || echo DOWN)"
+log "box server: $(curl -fsS -m 3 "$health_url" 2>/dev/null | python3 -c 'import sys,json; h=json.load(sys.stdin); print("ok" if h.get("ok") else "NOT ok", "phoneConnected=%s" % h.get("phoneConnected"))' 2>/dev/null || echo DOWN)"
+if ! "$REPO/scripts/phonepi-failover.sh" status 2>/dev/null | grep -q "failover running"; then
+  rm -f "$PP/failover-watchdog.pid" "$PP/failover.pid"
+  "$REPO/scripts/phonepi-failover.sh" start >/dev/null 2>&1 9>&- || log "failover front did not start"
+  for _ in $(seq 1 20); do curl -fsS -m 2 http://127.0.0.1:11043/api/failover >/dev/null 2>&1 && break; sleep 1; done
+fi
+log "failover: $(curl -fsS -m 3 http://127.0.0.1:11043/api/failover 2>/dev/null | python3 -c 'import sys,json; s=json.load(sys.stdin); print("active=%s (%s)" % (s.get("active"), s.get("reason")))' 2>/dev/null || echo DOWN)"
 
 # 6) Google Messages bridge (read-only, loopback). Same launch as get-texts.sh -status.
 if [[ -x "$GM_DIR/get-texts.sh" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null; then

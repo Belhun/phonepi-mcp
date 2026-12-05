@@ -8,6 +8,7 @@ import org.junit.Test
 
 class FailoverMachineTest {
     private val hp = ServerEntry("hp", "HP", "hp1.tailcbcc46.ts.net", 443, "t", primary = true)
+    private val dell = ServerEntry("dell", "Dell", "dell-mini-pc.tailcbcc46.ts.net", 443, "t")
     private val box = ServerEntry("box", "Box", "grokbot-box.tailcbcc46.ts.net", 443, "t")
 
     private fun machine(auto: Boolean = true, pinned: String? = null) =
@@ -141,6 +142,21 @@ class FailoverMachineTest {
         m.setAuto(false)
         assertNull(m.deadlineAt())
         assertEquals(FailoverDecision.Stay, m.onDeadline(20_000))
+    }
+
+    @Test
+    fun threeServersHopHpThenDellThenBox() {
+        val m = FailoverMachine(listOf(hp, dell, box), autoFailover = true)
+        m.start(0)
+        assertEquals("hp", m.activeId)
+        val toDell = m.onDeadline(15_000) as FailoverDecision.SwitchTo
+        assertEquals("dell", toDell.server.id)
+        assertEquals("hp", toDell.from?.id)
+        m.onConnected(16_000)
+        m.onLinkLost(20_000)
+        val toBox = m.onDeadline(35_000) as FailoverDecision.SwitchTo
+        assertEquals("box", toBox.server.id)
+        assertEquals("dell", toBox.from?.id)
     }
 
     @Test

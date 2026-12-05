@@ -13,14 +13,19 @@ class ServerListTest {
         val seeded = ServerList.seed(
             ConnectionPrefs.Endpoint("grokbot-box.tailcbcc46.ts.net", 443, "secret-x"),
         )
-        assertEquals(2, seeded.size)
+        assertEquals(3, seeded.size)
         val hp = seeded[0]
-        val box = seeded[1]
+        val dell = seeded[1]
+        val box = seeded[2]
         assertEquals("HP", hp.name)
         assertEquals("hp1.tailcbcc46.ts.net", hp.host)
         assertEquals(443, hp.port)
         assertTrue(hp.primary)
         assertEquals("secret-x", hp.token)
+        assertEquals("dell", dell.id)
+        assertEquals("Dell", dell.name)
+        assertEquals("dell-mini-pc.tailcbcc46.ts.net", dell.host)
+        assertFalse(dell.primary)
         assertEquals("Box", box.name)
         assertEquals("grokbot-box.tailcbcc46.ts.net", box.host)
         assertFalse(box.primary)
@@ -30,15 +35,17 @@ class ServerListTest {
     @Test
     fun migrationWithNothingSavedUsesBoxServeName() {
         val seeded = ServerList.seed(null)
-        assertEquals(ServerList.BOX_HOST, seeded[1].host)
-        assertEquals(443, seeded[1].port)
+        assertEquals(ServerList.DELL_HOST, seeded[1].host)
+        assertEquals(ServerList.BOX_HOST, seeded[2].host)
+        assertEquals(443, seeded[2].port)
         assertEquals("", seeded[0].token)
     }
 
     @Test
     fun migrationWhenAlreadyOnHpDoesNotDuplicate() {
         val seeded = ServerList.seed(ConnectionPrefs.Endpoint("100.108.138.113", 443, "t"))
-        assertEquals(ServerList.BOX_HOST, seeded[1].host)
+        assertEquals(ServerList.DELL_HOST, seeded[1].host)
+        assertEquals(ServerList.BOX_HOST, seeded[2].host)
     }
 
     @Test
@@ -62,7 +69,7 @@ class ServerListTest {
         val (out, entry) = ServerList.upsert(list, "Main", "hp1.tailcbcc46.ts.net", 443, "", makePrimary = true)
         assertEquals("keep", entry.token)
         assertEquals("Main", entry.name)
-        assertEquals(2, out.size)
+        assertEquals(3, out.size)
         assertEquals(1, out.count { it.primary })
     }
 
@@ -89,7 +96,7 @@ class ServerListTest {
             borrowSharedToken = true,
         )
         assertEquals(3, out.size)
-        assertEquals("dell-mini-pc", entry.name)
+        assertEquals("Dell", entry.name)
         assertEquals("k", entry.token)
         assertFalse(entry.primary)
     }
@@ -100,7 +107,7 @@ class ServerListTest {
         val (out, entry) = ServerList.upsert(
             list,
             null,
-            "dell-mini-pc.tailcbcc46.ts.net",
+            "spare.tailcbcc46.ts.net",
             443,
             "",
             makePrimary = true,
@@ -109,6 +116,7 @@ class ServerListTest {
         assertEquals("", entry.token)
         assertTrue(entry.primary)
         assertEquals("keep-secret", out.first { it.id == "hp" }.token)
+        assertEquals("keep-secret", out.first { it.id == "dell" }.token)
         assertEquals("keep-secret", out.first { it.id == "box" }.token)
     }
 
@@ -194,6 +202,22 @@ class ServerListTest {
         assertFalse(req!!.primary)
         assertNull(req.name)
         assertEquals("abc", req.target.wsToken)
+    }
+
+    @Test
+    @Test
+    fun withDellInsertsBetweenHpAndBox() {
+        val two = listOf(
+            ServerEntry("hp", "HP", ServerList.HP_HOST, 443, "t", primary = true),
+            ServerEntry("box", "Box", ServerList.BOX_HOST, 443, "t"),
+        )
+        val three = ServerList.withDell(two)
+        assertEquals(listOf("hp", "dell", "box"), three.map { it.id })
+        assertEquals("t", three[1].token)
+        assertEquals(three, ServerList.withDell(three))
+        assertEquals("primary", ServerList.roleLabel(three, "hp"))
+        assertEquals("standby", ServerList.roleLabel(three, "dell"))
+        assertEquals("fallback", ServerList.roleLabel(three, "box"))
     }
 
     @Test

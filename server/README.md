@@ -65,11 +65,14 @@ Stdout stays the MCP channel. HTTP logs go to stderr. If port 11043 is already t
 | Strict reads (notifications, calls, contacts, photos) | on | `PHONEPI_REQUIRE_READ_TOKEN_ALL=0` to open; `PHONEPI_OPEN_READ_TOOLS` comma list |
 | Per-bot read tokens | off | `PHONEPI_READ_BOTS` or `~/.phonepi/read-bots.json` |
 | Loopback HTTP Host allowlist | `127.0.0.1,localhost,[::1]` | `PHONEPI_HTTP_HOSTS` |
+| Extra HTTP bind (Tailscale/loopback) | `127.0.0.1` only | `PHONEPI_HTTP_BIND` |
+| Cluster id | first server in `config/cluster.json` | `PHONEPI_SERVER_ID` (`hp`/`dell`/`box`) |
+| Cluster config | `config/cluster.json` | `PHONEPI_CLUSTER_CONFIG` |
 | Wake hook URL | off | `PHONEPI_WAKE_HOOK_URL` |
 | Wake hook secret | off | `PHONEPI_WAKE_HOOK_SECRET` |
 | Wake hook timeout | 2000 ms | `PHONEPI_WAKE_HOOK_TIMEOUT_MS` |
 
-`--http-port` wins over `PHONEPI_HTTP_PORT`. The HTTP listener always binds `127.0.0.1`. It will not bind a LAN or Tailscale address.
+`--http-port` wins over `PHONEPI_HTTP_PORT`. The HTTP listener always binds `127.0.0.1`. Optional `PHONEPI_HTTP_BIND` adds loopback or Tailscale addresses (same rule as `PHONEPI_WS_HOST`). It will not bind a LAN address without `PHONEPI_ALLOW_WIDE_BIND=1`. Cluster status: authenticated `GET /api/status` and `GET /api/cluster`; phone Serve: `GET /phonepi/cluster-status`. See [docs/CLUSTER.md](../docs/CLUSTER.md).
 
 ```bash
 node dist/index.js --stdio --http-port 11043

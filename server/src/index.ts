@@ -65,6 +65,8 @@ import { createPhoneWebSocketServer } from "./phone-ws.js";
 import { createPhoneVerifyClient, requireWsTokenForListen } from "./ws-token.js";
 import { loadReadAuth } from "./read-auth.js";
 import { BindHostError, resolveWsHost } from "./bind-host.js";
+import { handleClusterRequest } from "./cluster-http.js";
+import { loadClusterConfig } from "./cluster-config.js";
 import {
   GET_LOCATION_SCHEMA,
   handleMcpToolCall,
@@ -204,6 +206,12 @@ class PhonePiMCPServer {
       assistantStore: this.assistantStore,
       wakeHookStatus: () => this.wakeHook.status(),
       readAuth: this.readAuth,
+      cluster: {
+        config: loadClusterConfig(),
+        phoneConnected: () => this.isPhoneOpen(),
+        wsListening: () => this.wss != null && this.wsListening,
+        readAuth: this.readAuth,
+      },
     });
   }
 
@@ -575,6 +583,18 @@ class PhonePiMCPServer {
         port: this.serverPort,
         host: this.wsHost,
         verifyClient: createPhoneVerifyClient(),
+        onHttp: (req, res) =>
+          handleClusterRequest(
+            req,
+            res,
+            {
+              config: loadClusterConfig(),
+              phoneConnected: () => this.isPhoneOpen(),
+              wsListening: () => this.wss != null && this.wsListening,
+              readAuth: this.readAuth,
+            },
+            { readOnly: true }
+          ),
       });
 
       this.wss.on("error", (error: any) => {

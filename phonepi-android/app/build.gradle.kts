@@ -73,8 +73,8 @@ android {
         applicationId = "dev.phonepi.companion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.3.7"
+        versionCode = 20
+        versionName = "0.3.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PINNED_RELEASE_CERT_SHA256", "\"$pinnedReleaseCert\"")
         buildConfigField("boolean", "REQUIRE_RELEASE_CERT_PIN", "false")

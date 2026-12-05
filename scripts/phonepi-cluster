@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Cluster CLI on any of HP, Dell, or box. Never prints tokens.
+#   phonepi-cluster status
+#   phonepi-cluster pin hp|dell|box|auto --confirm
+#   phonepi-cluster promote <id> --confirm
+#   phonepi-cluster demote <id> --confirm
+#   phonepi-cluster texting-owner <id> --confirm
+set -euo pipefail
+SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)
+CLI="$SCRIPT_DIR/../server/dist/cluster-cli.js"
+if [[ ! -f "$CLI" ]]; then
+  echo "cluster CLI missing ($CLI). On this machine: cd server && npm ci && npm run build" >&2
+  exit 1
+fi
+exec node "$CLI" "$@"

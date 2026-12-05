@@ -15,7 +15,8 @@ PhonePi = Android companion app on Alex's phone + a Node server on the box (`/wo
 ## 1. Always check health first (read-only, free)
 ```bash
 curl -s http://127.0.0.1:${PHONEPI_HTTP_PORT:-11043}/api/health
-# box uses 11045; HP failover front is 11043
+# box uses 11045; HP failover front is 11043 (HP > Dell > box)
+# cluster: GET /api/status and GET /api/cluster (token); phonepi-cluster status
 # {"ok":true,"phoneConnected":true|false,"wsPort":11041,"httpPort":11043,"lastConnectedAt":"2026-10-17T06:00:00.000Z","lastDisconnectedAt":"2026-10-17T05:40:00.000Z","lastDisconnectCode":1006,"lastDisconnectReason":"abnormal closure","lastPongAt":"2026-10-17T06:04:30.000Z","phonePermissions":{"overlay":true,"post_notifications":true,"full_screen_intent":true,"notification_listener":false,"dnd_access":false,"exact_alarms":true},"missingPermissions":["notification_listener","dnd_access"],"wakeHookEnabled":false,"hookFailed":0}
 ```
 - No answer at all → the server process is down (see section 6).

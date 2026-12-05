@@ -16,8 +16,8 @@ import javax.net.SocketFactory
  * Same approach as Odysseus PhoneApp (`ody_http_factory_io.dart`).
  *
  * This map is SNI / MagicDNS only. It is not the saved server list.
- * Dell is leftover: upgrade that server before any 0.3.7 APK, or remove
- * it from the phone's Servers list. HP stays; it is the primary.
+ * HP is primary, Dell is cold standby, box is fallback. All three must
+ * run a build that accepts the Authorization header before 0.3.8.
  */
 object TailscaleNet {
     val hostToIp: Map<String, String> = mapOf(
