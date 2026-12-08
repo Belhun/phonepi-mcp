@@ -16,11 +16,15 @@ export const TEXT_WAKE_PREVIEW = "PHONEPI_TEXT_WAKE_PREVIEW";
 export const TEXT_WAKE_PREVIEW_CHARS = "PHONEPI_TEXT_WAKE_PREVIEW_CHARS";
 
 export const DEFAULT_HMAC_HEADER = "X-PhonePi-Text-Wake-Signature";
+export const DEFAULT_TIMESTAMP_HEADER = "X-PhonePi-Text-Wake-Timestamp";
 export const DEFAULT_TIMEOUT_MS = 5000;
 export const DEFAULT_FEED_URL = "http://127.0.0.1:11042/api/events";
 export const BURST_QUIET_MS = 3_000;
 export const BURST_CAP_MS = 30_000;
 export const RETRY_WAIT_MS = [10_000, 60_000] as const;
+export const WAKE_CAP = 30;
+export const WAKE_WINDOW_MS = 10 * 60 * 1000;
+export const SENDER_MAX_CHARS = 64;
 
 export interface TextWakeConfig {
   enabled: boolean;
@@ -54,10 +58,9 @@ export function readTextWakeConfig(
   const enabled = env[TEXT_WAKE_ENABLED]?.trim() === "1";
   const url = parseWakeUrl(env[TEXT_WAKE_URL]);
   const key = nonempty(env[TEXT_WAKE_KEY]);
-  const hmacSecret = hexSecret(env[TEXT_WAKE_HMAC_SECRET]) ?? key;
+  const hmacSecret = hexSecret(env[TEXT_WAKE_HMAC_SECRET]);
   const feedToken = hexSecret(env[TEXT_WAKE_FEED_TOKEN]);
-  const hmacHeader =
-    nonempty(env[TEXT_WAKE_HMAC_HEADER]) ?? DEFAULT_HMAC_HEADER;
+  const hmacHeader = hmacHeaderName(env[TEXT_WAKE_HMAC_HEADER]);
   const timeoutMs = clampInt(env[TEXT_WAKE_TIMEOUT_MS], DEFAULT_TIMEOUT_MS, 500, 15_000);
   const preview = env[TEXT_WAKE_PREVIEW]?.trim() === "1";
   const previewChars = clampInt(env[TEXT_WAKE_PREVIEW_CHARS], 80, 16, 160);
@@ -89,6 +92,17 @@ export function lastFour(value: string): string {
   const digits = value.replace(/\D/g, "");
   if (digits.length >= 4) return digits.slice(-4);
   return digits || "unknown";
+}
+
+export function parseTextWakeUrl(raw: string | undefined): string | null {
+  return parseWakeUrl(raw);
+}
+
+export function hmacHeaderName(raw: string | undefined): string {
+  const text = nonempty(raw);
+  if (!text) return DEFAULT_HMAC_HEADER;
+  if (!/^[A-Za-z][A-Za-z0-9-]{0,62}$/.test(text)) return DEFAULT_HMAC_HEADER;
+  return text;
 }
 
 function parseWakeUrl(raw: string | undefined): string | null {

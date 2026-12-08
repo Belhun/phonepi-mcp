@@ -6,6 +6,7 @@ import (
 )
 
 const liveReplayCap = 50
+const maxSubscribers = 8
 
 // FeedEvent is one SSE data line on GET /api/events.
 type FeedEvent struct {
@@ -100,22 +101,28 @@ func (f *EventFeed) Publish(evt FeedEvent) {
 }
 
 // Subscribe returns a buffered channel of live events and an unsubscribe func.
-func (f *EventFeed) Subscribe() (<-chan FeedEvent, func()) {
+// ok is false when the subscriber cap (8) is already full.
+func (f *EventFeed) Subscribe() (ch <-chan FeedEvent, unsub func(), ok bool) {
 	if f == nil {
-		ch := make(chan FeedEvent)
-		close(ch)
-		return ch, func() {}
+		closed := make(chan FeedEvent)
+		close(closed)
+		return closed, func() {}, false
 	}
-	ch := make(chan FeedEvent, 32)
 	f.mu.Lock()
-	f.subs[ch] = struct{}{}
-	f.mu.Unlock()
-	return ch, func() {
-		f.mu.Lock()
-		delete(f.subs, ch)
-		f.mu.Unlock()
-		close(ch)
+	defer f.mu.Unlock()
+	if len(f.subs) >= maxSubscribers {
+		closed := make(chan FeedEvent)
+		close(closed)
+		return closed, func() {}, false
 	}
+	out := make(chan FeedEvent, 32)
+	f.subs[out] = struct{}{}
+	return out, func() {
+		f.mu.Lock()
+		delete(f.subs, out)
+		f.mu.Unlock()
+		close(out)
+	}, true
 }
 
 // ReplayAfter returns recent live events after lastID (exclusive).

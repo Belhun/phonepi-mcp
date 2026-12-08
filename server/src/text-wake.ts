@@ -20,9 +20,13 @@ import { loadClusterConfig } from "./cluster-config.js";
 import {
   BURST_CAP_MS,
   BURST_QUIET_MS,
+  DEFAULT_TIMESTAMP_HEADER,
   RETRY_WAIT_MS,
+  SENDER_MAX_CHARS,
   TextWakeConfig,
   TextWakeStatus,
+  WAKE_CAP,
+  WAKE_WINDOW_MS,
   lastFour,
   readTextWakeConfig,
   signBody,
@@ -93,6 +97,9 @@ export class TextWakeListener {
   private sse: http.ClientRequest | null = null;
   private stopped = false;
   private reconnectTimer: TimerHandle | null = null;
+  private reconnectMs = 2_000;
+  private logged401 = false;
+  private readonly wakeTimes: number[] = [];
 
   constructor(
     private readonly config: TextWakeConfig = readTextWakeConfig(),
@@ -247,8 +254,6 @@ export class TextWakeListener {
     });
     if (!unique.length) return;
     for (const evt of unique) this.inFlight.add(evt.messageId);
-    const payload = this.payload(unique, catchUp);
-    const body = JSON.stringify(payload);
     const url = this.config.url;
     const key = this.config.key;
     const hmac = this.config.hmacSecret;
@@ -257,10 +262,18 @@ export class TextWakeListener {
       this.release(unique.map((e) => e.messageId), false);
       return;
     }
+    if (!this.admitWake()) {
+      this.log("text wake limited");
+      this.finishFail(true, unique);
+      return;
+    }
+    const payload = this.payload(unique, catchUp);
+    const body = JSON.stringify(payload);
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${key}`,
       [this.config.hmacHeader]: signBody(hmac, body),
+      [DEFAULT_TIMESTAMP_HEADER]: String(payload.ts),
     };
     let lastStatus = "none";
     let lastKind: TextWakePostResult["kind"] = "connect";
@@ -294,7 +307,7 @@ export class TextWakeListener {
           try: attempt,
           attempts: attempt,
           lastStatus,
-          error: stripSecrets(result.error || ""),
+          error: errorClass(result),
           startedAt: new Date(startedAt).toISOString(),
           elapsedMs: elapsed,
         });
@@ -357,7 +370,19 @@ export class TextWakeListener {
           ) || null
         : null,
       catchUp,
+      untrusted: true as const,
+      ts: Math.floor(this.now() / 1000),
     };
+  }
+
+  private admitWake(): boolean {
+    const now = this.now();
+    while (this.wakeTimes.length && now - this.wakeTimes[0] > WAKE_WINDOW_MS) {
+      this.wakeTimes.shift();
+    }
+    if (this.wakeTimes.length >= WAKE_CAP) return false;
+    this.wakeTimes.push(now);
+    return true;
   }
 
   private finishFail(limited: boolean, events: FeedEvent[]): void {
@@ -491,9 +516,15 @@ export class TextWakeListener {
       (res) => {
         if (res.statusCode !== 200) {
           res.resume();
+          if (res.statusCode === 401 && !this.logged401) {
+            this.log("text wake feed unauthorized");
+            this.logged401 = true;
+          }
           this.scheduleReconnect();
           return;
         }
+        this.reconnectMs = 2_000;
+        this.logged401 = false;
         let buf = "";
         res.setEncoding("utf8");
         res.on("data", (chunk: string) => {
@@ -538,7 +569,9 @@ export class TextWakeListener {
   private scheduleReconnect(): void {
     this.sse = null;
     if (this.stopped) return;
-    this.reconnectTimer = this.schedule(() => this.openFeed(), 2_000);
+    const wait = this.reconnectMs;
+    this.reconnectMs = Math.min(this.reconnectMs * 2, 60_000);
+    this.reconnectTimer = this.schedule(() => this.openFeed(), wait);
   }
 }
 
@@ -558,10 +591,18 @@ function delay(ms: number): Promise<void> {
 }
 
 function safeSender(raw: string | undefined): string {
-  const text = (raw || "").trim();
-  if (!text) return "unknown";
-  if (/^\+?\d[\d\s().-]{6,}$/.test(text)) return lastFour(text);
-  return text;
+  const stripped = [...(raw || "")]
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("")
+    .trim();
+  if (!stripped) return "unknown";
+  const clipped =
+    [...stripped].slice(0, SENDER_MAX_CHARS).join("").trim() || "unknown";
+  if (/^\+?\d[\d\s().-]{6,}$/.test(clipped)) return lastFour(clipped);
+  return clipped;
 }
 
 function clipPreview(text: string, n: number): string {
@@ -570,10 +611,14 @@ function clipPreview(text: string, n: number): string {
   return one.slice(0, n);
 }
 
-function stripSecrets(text: string): string {
-  return text
-    .replace(/https?:\/\/[^\s]+/gi, "[url]")
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
+function errorClass(result: TextWakePostResult): string {
+  if (result.kind === "ok") return "ok";
+  if (result.status === 429) return "limited";
+  if (result.status >= 500) return "http_5xx";
+  if (result.status >= 400) return "http_4xx";
+  if (result.kind === "uncertain" || result.error === "timeout") return "timeout";
+  if (result.kind === "connect") return "connect";
+  return result.kind;
 }
 
 function defaultLog(line: string): void {

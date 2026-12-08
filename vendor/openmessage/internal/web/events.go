@@ -26,6 +26,10 @@ func registerEventFeed(mux *http.ServeMux, feed *client.EventFeed, logger zerolo
 			httpError(w, "loopback host required", http.StatusForbidden)
 			return
 		}
+		if strings.TrimSpace(r.Header.Get("Origin")) != "" {
+			httpError(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
 		if !feedTokenOK(r) {
 			httpError(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -45,22 +49,26 @@ func registerEventFeed(mux *http.ServeMux, feed *client.EventFeed, logger zerolo
 			return
 		}
 
+		ch, unsub, okSub := feed.Subscribe()
+		if !okSub {
+			httpError(w, "too many subscribers", http.StatusServiceUnavailable)
+			return
+		}
+		defer unsub()
+
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Connection", "keep-alive")
 		w.WriteHeader(http.StatusOK)
 		flusher.Flush()
 
-		lastID := r.Header.Get("Last-Event-ID")
+		lastID := sseID(r.Header.Get("Last-Event-ID"))
 		for _, evt := range feed.ReplayAfter(lastID) {
 			if err := writeSSE(w, evt); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
-
-		ch, unsub := feed.Subscribe()
-		defer unsub()
 
 		heartbeat := time.NewTicker(15 * time.Second)
 		defer heartbeat.Stop()
@@ -93,7 +101,8 @@ func writeSSE(w http.ResponseWriter, evt client.FeedEvent) error {
 	if err != nil {
 		return err
 	}
-	if _, err := w.Write([]byte("id: " + evt.MessageID + "\n")); err != nil {
+	id := sseID(evt.MessageID)
+	if _, err := w.Write([]byte("id: " + id + "\n")); err != nil {
 		return err
 	}
 	if _, err := w.Write([]byte("event: text\n")); err != nil {
@@ -103,6 +112,15 @@ func writeSSE(w http.ResponseWriter, evt client.FeedEvent) error {
 		return err
 	}
 	return nil
+}
+
+func sseID(id string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, id)
 }
 
 func feedTokenOK(r *http.Request) bool {

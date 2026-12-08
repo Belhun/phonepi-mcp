@@ -6,12 +6,15 @@ import test from "node:test";
 import { createHmac } from "node:crypto";
 import {
   DEFAULT_HMAC_HEADER,
+  DEFAULT_TIMESTAMP_HEADER,
   TEXT_WAKE_ENABLED,
   TEXT_WAKE_FEED_TOKEN,
+  TEXT_WAKE_HMAC_HEADER,
   TEXT_WAKE_HMAC_SECRET,
   TEXT_WAKE_KEY,
   TEXT_WAKE_PREVIEW,
   TEXT_WAKE_URL,
+  hmacHeaderName,
   readTextWakeConfig,
   signBody,
 } from "../dist/text-wake-config.js";
@@ -179,6 +182,9 @@ test("live 1:1 inbound posts once after 3s quiet with Bearer and matching HMAC",
   assert.equal(body.catchUp, false);
   assert.equal(body.preview, null);
   assert.equal(body.sender, "Sam");
+  assert.equal(body.untrusted, true);
+  assert.equal(body.ts, Math.floor(1_700_000_000_000 / 1000) + 3);
+  assert.equal(posts[0].headers[DEFAULT_TIMESTAMP_HEADER], String(body.ts));
   assert.equal(posts[0].headers.Authorization, `Bearer ${KEY}`);
   const sig = posts[0].headers[DEFAULT_HMAC_HEADER];
   assert.equal(sig, signBody(HMAC, posts[0].body));
@@ -452,6 +458,72 @@ test("E.164 sender is last four only", async () => {
   await clock.advance(3_000);
   await settle();
   assert.equal(JSON.parse(posts[0].body).sender, "4567");
+});
+
+test("HMAC secret does not fall back to the bearer key", () => {
+  const parsed = readTextWakeConfig({
+    [TEXT_WAKE_ENABLED]: "1",
+    [TEXT_WAKE_URL]: "http://127.0.0.1:9/wake",
+    [TEXT_WAKE_KEY]: KEY,
+    [TEXT_WAKE_FEED_TOKEN]: FEED,
+  });
+  assert.equal(parsed.hmacSecret, null);
+  assert.equal(parsed.misconfigured, true);
+  assert.equal(parsed.enabled, false);
+});
+
+test("HMAC header name must be a token", () => {
+  assert.equal(hmacHeaderName("Not a header"), DEFAULT_HMAC_HEADER);
+  assert.equal(hmacHeaderName("X-Custom-Wake"), "X-Custom-Wake");
+  const parsed = readTextWakeConfig({
+    [TEXT_WAKE_ENABLED]: "1",
+    [TEXT_WAKE_URL]: "http://127.0.0.1:9/wake",
+    [TEXT_WAKE_KEY]: KEY,
+    [TEXT_WAKE_HMAC_SECRET]: HMAC,
+    [TEXT_WAKE_FEED_TOKEN]: FEED,
+    [TEXT_WAKE_HMAC_HEADER]: "Bad\nHeader",
+  });
+  assert.equal(parsed.hmacHeader, DEFAULT_HMAC_HEADER);
+});
+
+test("sender is clipped and control characters are stripped", async () => {
+  const { listener, clock, posts } = makeListener();
+  listener.ingest(evt({ sender: `Sam\n${"x".repeat(80)}` }));
+  await clock.advance(3_000);
+  await settle();
+  const sender = JSON.parse(posts[0].body).sender;
+  assert.equal(sender.includes("\n"), false);
+  assert.equal(sender.length, 64);
+  assert.equal(sender.startsWith("Sam"), true);
+});
+
+test("global cap of 30 wakes per 10 min counts as limited", async () => {
+  const { listener, clock, posts } = makeListener();
+  for (let i = 0; i < 31; i += 1) {
+    listener.ingest(evt({ messageId: `cap${i}`, conversationId: `c${i}` }));
+  }
+  await clock.advance(3_000);
+  await settle();
+  assert.equal(posts.length, 30);
+  assert.equal(listener.status().textWakeLimited, 1);
+});
+
+test("error log stores a class, not a hostname", async () => {
+  const { listener, clock, home } = makeListener({
+    post: async () => ({
+      status: 500,
+      kind: "clear",
+      wrote: true,
+      error: "connect ECONNREFUSED https://hooks.example/secret",
+    }),
+  });
+  listener.ingest(evt({ messageId: "err1" }));
+  await clock.advance(3_000);
+  await settle();
+  const raw = fs.readFileSync(path.join(home, "text-wake", "errors.jsonl"), "utf8");
+  assert.equal(raw.includes("example"), false);
+  assert.equal(raw.includes("hooks"), false);
+  assert.match(raw, /http_5xx/);
 });
 
 test("readTextWakeConfig preview flag is off by default", () => {

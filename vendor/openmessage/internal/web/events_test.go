@@ -109,6 +109,27 @@ func TestEventsReplaysAfterLastEventID(t *testing.T) {
 	t.Fatalf("missing replay of b, body=%q", rec.Body.String())
 }
 
+func TestEventsRejectsOrigin(t *testing.T) {
+	t.Setenv("PHONEPI_TEXT_WAKE_FEED_TOKEN", "0123456789abcdef0123456789abcdef")
+	mux := http.NewServeMux()
+	registerEventFeed(mux, client.NewEventFeed(), zerolog.Nop())
+	req := httptest.NewRequest(http.MethodGet, "/api/events", nil)
+	req.Host = "127.0.0.1"
+	req.Header.Set("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("got %d want 403", rec.Code)
+	}
+}
+
+func TestSSEIDStripsCRLF(t *testing.T) {
+	if got := sseID("ab\r\ncd"); got != "abcd" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestEventsDoesNotUseToolPath(t *testing.T) {
 	if strings.Contains("/api/tool", "events") {
 		t.Fatal("sanity")

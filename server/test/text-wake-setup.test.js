@@ -8,6 +8,7 @@ import {
   applyTextWakeSetup,
   generateFeedToken,
   parseEnvFile,
+  patchEnvFile,
   refuseBox,
 } from "../dist/text-wake-setup.js";
 
@@ -140,6 +141,130 @@ test("rotate-feed writes a new token without printing it", () => {
   assert.notEqual(after, before);
   assert.equal(logs.join("\n").includes(after), false);
   assert.equal(logs.join("\n").includes(before), false);
+});
+
+test("setup generates an HMAC secret and keeps comments and unrelated keys", () => {
+  const { file } = tmpEnv();
+  fs.writeFileSync(
+    file,
+    "# keep this comment\nPHONEPI_WS_TOKEN=existing-token\nPHONEPI_SERVER_ID=hp\n"
+  );
+  const result = applyTextWakeSetup({
+    env: { PHONEPI_SERVER_ID: "hp", PHONEPI_ENV_FILE: file },
+    confirm: true,
+    url: "http://127.0.0.1:9/wake",
+    key: "test-key-not-real",
+    restart: false,
+  });
+  assert.equal(result.ok, true);
+  const raw = fs.readFileSync(file, "utf8");
+  assert.match(raw, /# keep this comment/);
+  assert.match(raw, /PHONEPI_WS_TOKEN=existing-token/);
+  const parsed = parseEnvFile(raw);
+  assert.ok(parsed.get("PHONEPI_TEXT_WAKE_HMAC_SECRET")?.length >= 64);
+  assert.equal(result.createdHmac, true);
+});
+
+test("setup refuses a box id from the env file even when process env is hp", () => {
+  const { file } = tmpEnv();
+  fs.writeFileSync(file, "PHONEPI_SERVER_ID=box\n");
+  const result = applyTextWakeSetup({
+    env: { PHONEPI_SERVER_ID: "hp", PHONEPI_ENV_FILE: file },
+    confirm: true,
+    url: "http://127.0.0.1:9/wake",
+    key: "test-key-not-real",
+    restart: false,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /box/);
+  assert.equal(fs.readFileSync(file, "utf8").includes("PHONEPI_TEXT_WAKE_FEED_TOKEN"), false);
+});
+
+test("setup refuses an unknown server id", () => {
+  assert.match(refuseBox({}, false, ""), /unknown/);
+});
+
+test("setup rejects a URL that is not https off loopback and control characters", () => {
+  const { file } = tmpEnv();
+  const httpPublic = applyTextWakeSetup({
+    env: { PHONEPI_SERVER_ID: "hp", PHONEPI_ENV_FILE: file },
+    confirm: true,
+    url: "http://hooks.example/wake",
+    key: "test-key-not-real",
+    restart: false,
+  });
+  assert.equal(httpPublic.ok, false);
+  const control = applyTextWakeSetup({
+    env: { PHONEPI_SERVER_ID: "hp", PHONEPI_ENV_FILE: file },
+    confirm: true,
+    url: "http://127.0.0.1:9/wake",
+    key: "test-key\nnot-real",
+    restart: false,
+  });
+  assert.equal(control.ok, false);
+});
+
+test("patchEnvFile keeps quotes and comments", () => {
+  const next = patchEnvFile(
+    "# hi\nFOO=\"old\"\nBAR=keep\n",
+    { FOO: "new" }
+  );
+  assert.equal(next, "# hi\nFOO=\"new\"\nBAR=keep\n");
+});
+
+test("standby and non-owner restarts never touch gmessages", () => {
+  const { file } = tmpEnv();
+  const seen = [];
+  const result = applyTextWakeSetup({
+    env: { PHONEPI_SERVER_ID: "dell", PHONEPI_ENV_FILE: file },
+    confirm: true,
+    standby: true,
+    url: "http://127.0.0.1:9/wake",
+    key: "test-key-not-real",
+    restart: true,
+    restartUnits: (opts) => {
+      seen.push(opts);
+      return { ok: true };
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(seen, [{ gmessages: false }]);
+});
+
+test("owner restart includes gmessages via try-restart", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phonepi-text-wake-owner-"));
+  const home = path.join(dir, ".phonepi");
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "texting-owner"), JSON.stringify({ owner: "hp", epoch: 1 }));
+  const file = path.join(dir, "env");
+  const seen = [];
+  const result = applyTextWakeSetup({
+    env: { HOME: dir, PHONEPI_SERVER_ID: "hp", PHONEPI_ENV_FILE: file },
+    confirm: true,
+    url: "http://127.0.0.1:9/wake",
+    key: "test-key-not-real",
+    restart: true,
+    restartUnits: (opts) => {
+      seen.push(opts);
+      return { ok: true };
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(seen, [{ gmessages: true }]);
+});
+
+test("restart failure is returned to the caller", () => {
+  const { file } = tmpEnv();
+  const result = applyTextWakeSetup({
+    env: { PHONEPI_SERVER_ID: "hp", PHONEPI_ENV_FILE: file },
+    confirm: true,
+    url: "http://127.0.0.1:9/wake",
+    key: "test-key-not-real",
+    restart: true,
+    restartUnits: () => ({ ok: false, error: "try-restart phonepi-server failed" }),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /try-restart/);
 });
 
 test("generateFeedToken is 32+ hex and openssl path is unused in tests that mock nothing", () => {

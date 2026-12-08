@@ -2,7 +2,7 @@
 
 Standing log for this PR branch (`cursor/phone-navigate-locations-1ceb`). Update this file in the same change as every future PhonePi feature, bugfix, or device lesson. Do not merge this branch from this log. Never commit secrets (`PHONEPI_WS_TOKEN`, command tokens, hostnames with tokens in the URL, APK signing keystores, or personal MagicDNS names that are not already public in the repo).
 
-Current companion: **0.3.9** (versionCode **21**). Server **1.0.31**. Feature PRs used 0.3.8 / 20, 0.3.7 / 19, 0.3.6 / 18, 0.3.5 / 17, 0.3.4 / 16. 0.3.3 / 15 is the two-server failover release. Wear app stays **0.1.0** / 1.
+Current companion: **0.3.9** (versionCode **21**). Server **1.0.32**. Feature PRs used 0.3.8 / 20, 0.3.7 / 19, 0.3.6 / 18, 0.3.5 / 17, 0.3.4 / 16. 0.3.3 / 15 is the two-server failover release. Wear app stays **0.1.0** / 1.
 
 Bot-facing skill: [BOT-SKILL.md](BOT-SKILL.md).
 
@@ -322,7 +322,7 @@ One companion APK with presence, screen time, Health Connect, watch-actionable n
 
 ### 0.3.9 (versionCode 21) — incoming-text webhook
 
-Server 1.0.31. Go bridge filters inbound `WrappedMessage` and serves loopback SSE `GET /api/events` on 11042 with a per-machine feed token and `Last-Event-ID`. PhonePi posts to the Grok Home · Phone & Texts webhook (Bearer + HMAC) only from the texting owner. 3 s / 30 s burst debounce, one catch-up POST after a listen reconnect, retries +10 s then +60 s. Group toggle on the Texts panel defaults off. Failed-wakes count only; no push. Chief of Staff helper generates the feed token on the host and never prints it. Dell copy stays `ENABLED=0`. Box is skipped. `get-texts` / `gm_*` stay up when the webhook is off or failing.
+Server 1.0.32. Go bridge filters inbound `WrappedMessage` and serves loopback SSE `GET /api/events` on 11042 with a per-machine feed token and `Last-Event-ID`. PhonePi posts to the Grok Home · Phone & Texts webhook (Bearer + separate HMAC secret) only from the texting owner. 3 s / 30 s burst debounce, one catch-up POST after a listen reconnect, retries +10 s then +60 s. Group toggle on the Texts panel defaults off. Failed-wakes count only; no push. Chief of Staff helper generates the feed token and HMAC secret on the host and never prints them. Dell copy stays `ENABLED=0`. Box is skipped. `get-texts` / `gm_*` stay up when the webhook is off or failing. Helper uses `systemctl try-restart` and does not start `phonepi-gmessages` on a non-owner.
 
 ### 0.3.8 (versionCode 20) — three-server cluster
 

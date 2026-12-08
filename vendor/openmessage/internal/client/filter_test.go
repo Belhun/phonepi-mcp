@@ -1,6 +1,9 @@
 package client
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestClassifyInbound_LiveOneToOne(t *testing.T) {
 	got := ClassifyInbound(FilterInput{
@@ -106,6 +109,41 @@ func TestDisplaySender_LastFour(t *testing.T) {
 	}
 	if got := DisplaySender("Sam", "+15551234567"); got != "Sam" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestDisplaySender_StripsControlsAndClips(t *testing.T) {
+	got := DisplaySender("Sam\n" + strings.Repeat("x", 80), "")
+	if strings.Contains(got, "\n") {
+		t.Fatalf("control char leaked: %q", got)
+	}
+	if len([]rune(got)) != 64 {
+		t.Fatalf("len %d want 64 (%q)", len([]rune(got)), got)
+	}
+}
+
+func TestEventFeed_SubscriberCap(t *testing.T) {
+	f := NewEventFeed()
+	var unsubs []func()
+	for i := 0; i < 8; i++ {
+		_, unsub, ok := f.Subscribe()
+		if !ok {
+			t.Fatalf("subscribe %d should succeed", i)
+		}
+		unsubs = append(unsubs, unsub)
+	}
+	_, _, ok := f.Subscribe()
+	if ok {
+		t.Fatal("9th subscriber must fail")
+	}
+	unsubs[0]()
+	_, unsub, ok := f.Subscribe()
+	if !ok {
+		t.Fatal("after unsubscribe, a slot should open")
+	}
+	unsub()
+	for _, u := range unsubs[1:] {
+		u()
 	}
 }
 

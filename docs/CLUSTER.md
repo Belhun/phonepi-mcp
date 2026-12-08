@@ -1,6 +1,6 @@
 # Three-server PhonePi cluster (HP > Dell > box)
 
-Server **1.0.31**. Companion **0.3.9** (versionCode **21**). Wear is unchanged (**0.1.0** / 1). Do not deploy from this PR until the security review. This file is what to do on each machine in your own minutes. Incoming-text webhook: [specs/webhook-message-trigger.md](specs/webhook-message-trigger.md). Chief of Staff only: `phonepi-cluster text-wake-setup --confirm` on HP, `--standby` on Dell, skip the box. Never print tokens.
+Server **1.0.32**. Companion **0.3.9** (versionCode **21**). Wear is unchanged (**0.1.0** / 1). Do not deploy from this PR until the security review. This file is what to do on each machine in your own minutes. Incoming-text webhook: [specs/webhook-message-trigger.md](specs/webhook-message-trigger.md). Chief of Staff only: `phonepi-cluster text-wake-setup --confirm` on HP, `--standby` on Dell, skip the box. Never print tokens. Helper `try-restart`s units and does not start the Google Messages bridge on Dell.
 
 One Node build, x86-64 Linux, Node 22. Install the same tree on HP, Dell mini, and the box. Do not enable Tailscale Funnel. Do not touch RustDesk.
 
@@ -127,7 +127,7 @@ Destructive POSTs without `--confirm` / `confirm: true` are refused. Control POS
 
 ## Owner minutes after merge
 
-1. Build 1.0.31 on one machine (`cd server && npm ci && npm run build`). Copy that `dist` (or git checkout this SHA) to HP, Dell, and box. Box Python 3.12 / glibc 2.34+ for hashed failover wheels.
+1. Build 1.0.32 on one machine (`cd server && npm ci && npm run build`). Copy that `dist` (or git checkout this SHA) to HP, Dell, and box. Box Python 3.12 / glibc 2.34+ for hashed failover wheels.
 2. Env files: add the names above. `PHONEPI_SERVER_ID=hp|dell|box` is required on every node. Distinct per-node `PHONEPI_CLUSTER_ADMIN_TOKEN` and `PHONEPI_CLUSTER_STATUS_TOKEN`. On the box, set `PHONEPI_CLUSTER_STATUS_TOKEN_HP` and `PHONEPI_CLUSTER_STATUS_TOKEN_DELL` to those nodes' status tokens (not admin, not WS). Keep existing tokens; do not paste them into chat.
 3. Copy `config/cluster.json` to `~/.phonepi/cluster.json` if missing. Pre-seed `~/.phonepi/ssh/known_hosts` (mode 600). Separate `PHONEPI_HP_KEY` / `PHONEPI_DELL_KEY`. Restrict sshd (`permitopen=127.0.0.1:11043`) and sudoers to `systemctl restart phonepi-server`.
 4. Restart HP and Dell with `sudo systemctl restart phonepi-server`. Box: watchdog (phone server) + `phonepi-failover.sh start`. On the box set `PHONEPI_HTTP_BIND` to its `100.x` if HP/Dell should poll GET `/api/status` over Tailscale.

@@ -83,10 +83,13 @@ func statusDropped(status string) bool {
 	return false
 }
 
+const senderMaxRunes = 64
+
 // DisplaySender returns a display name, else last four digits, never E.164.
+// Control characters are stripped and the result is clipped to 64 runes.
 func DisplaySender(name, number string) string {
-	n := strings.TrimSpace(name)
-	if n != "" {
+	n := clipSender(name)
+	if n != "unknown" && n != "" {
 		return n
 	}
 	digits := make([]rune, 0, 16)
@@ -102,6 +105,24 @@ func DisplaySender(name, number string) string {
 		return string(digits)
 	}
 	return "unknown"
+}
+
+func clipSender(raw string) string {
+	runes := make([]rune, 0, senderMaxRunes)
+	for _, r := range raw {
+		if r < 32 || r == 127 {
+			continue
+		}
+		runes = append(runes, r)
+		if len(runes) >= senderMaxRunes {
+			break
+		}
+	}
+	out := strings.TrimSpace(string(runes))
+	if out == "" {
+		return "unknown"
+	}
+	return out
 }
 
 // TruncatePreview collapses whitespace and caps length. Empty if body is empty.

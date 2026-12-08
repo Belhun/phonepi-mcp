@@ -16,4 +16,4 @@ Index of feature docs. The combined setup list for Alex is [ALEX-CHECKLIST.md](A
 | [CLUSTER.md](CLUSTER.md) | HP > Dell > box cluster, status/control, deploy env names |
 | [specs/webhook-message-trigger.md](specs/webhook-message-trigger.md) | Incoming-text webhook for Home · Phone & Texts |
 
-Companion **0.3.9** (versionCode **21**). Server **1.0.31**. Wear app **0.1.0** (versionCode **1**). Cluster: HP primary, Dell standby, box fallback. See [CLUSTER.md](CLUSTER.md).
+Companion **0.3.9** (versionCode **21**). Server **1.0.32**. Wear app **0.1.0** (versionCode **1**). Cluster: HP primary, Dell standby, box fallback. See [CLUSTER.md](CLUSTER.md).
