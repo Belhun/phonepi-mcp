@@ -206,7 +206,6 @@ class ServerListTest {
     }
 
     @Test
-    @Test
     fun withDellInsertsBetweenHpAndBox() {
         val two = listOf(
             ServerEntry("hp", "HP", ServerList.HP_HOST, 443, "t", primary = true),
