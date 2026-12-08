@@ -47,7 +47,7 @@ Stock mautrix-gmessages v0.2611.0 has no "POST this HTTPS URL on inbound SMS" se
 | Filter `IsOld` / `IsMe` | In Go, at the source | In Go, then PhonePi re-checks | Weak or impossible |
 | Ownership / failover gate | Must be copied into Go | Already in PhonePi (`mayStartLocalBridge`) | N/A |
 | Secrets | Grok URL + keys in the bridge process | Stay in `/etc/phonepi/env` with the other tokens | N/A |
-| Retry / dead-letter / health | New Go code | Same pattern as `wake-hook.ts` | Forbidden |
+| Retry / error log / health | New Go code | Same pattern as `wake-hook.ts` | Forbidden |
 
 **C is out.** The owner forbids polling.
 
@@ -175,27 +175,38 @@ Enabled with no URL, no Bearer key, or no HMAC key is a config error: log `text 
 
 Never reuse `PHONEPI_WS_TOKEN`, `PHONEPI_READ_TOKEN`, cluster admin/status tokens, `send-gateway.token`, or the bridge send key as the HMAC secret or webhook key.
 
-## Retry, backoff, dead-letter, no duplicate wakes
+## Delivery, retries, error log
 
-Reuse the wake-hook idea: fire-and-forget, never fail the bridge, skip ids already succeeded or in flight.
+Owner decision 2026-12-07 PT: a failed send is written to an error log with a **full error dump**, kept somewhere easy to find, with a clear signal that the send failed. **Nothing is resent**, automatically or by hand. No resend command. That avoids spamming Phone & Texts.
+
+**One delivery cycle, not a resend.** For a given `messageId`, PhonePi may POST up to three times (immediate, then 1 s, then 4 s) only for connect error, network error, HTTP 5xx, or 429, and only while that id is still in flight and has never seen HTTP 200. Those tries are one delivery. They are not a second wake.
 
 | Try | When | Wait before next |
 | --- | --- | --- |
 | 1 | Immediate | none |
-| 2 | Network error, connect fail, HTTP 5xx, 429 | 1 s |
+| 2 | Connect error, network error, HTTP 5xx, 429 | 1 s |
 | 3 | Same | 4 s |
 
-Do **not** retry HTTP 401, 403, 404, or 400. Those go straight to the dead letter.
+Stop the cycle and never POST that `messageId` again when any of these happen:
 
-Grok Bot `200` means the run **started**, not that it finished. Persist `messageId` as delivered on `200` before any later retry can fire. If the owner later narrows the webhook, keep `event=text_received` accepted so a 200 is still a real wake.
+- HTTP 200 (persist as delivered; Grok started a run, it did not necessarily finish).
+- HTTP 401, 403, 404, or 400 (no 1 s / 4 s tries).
+- Timeout after the request was written (outcome unknown; a later POST could start a second run).
+- All three tries exhausted.
 
-If the request was sent and the outcome is unknown (timeout after write): **do not retry**. Mark `uncertain` in the dead letter. A retry could start a second run. The routine instruction must no-op on a `messageId` it already handled.
+There is no resend command, no dead-letter replay, and no owner hand re-POST. The routine instruction still no-ops on a `messageId` it already handled.
 
-Cap in-memory + on-disk delivered ids: 7 days or 10_000 ids, whichever first. File `~/.phonepi/text-wake/delivered.json` (dir 700, file 600). Survive `phonepi-server` restart so a reboot does not re-wake backfill-looking ids that were already live.
+Fire-and-forget: a hook failure never fails the bridge. Skip ids already delivered or in flight.
 
-Dead letter: `~/.phonepi/text-wake/dead-letter.jsonl` (600). One line per failed id: `ts`, `messageId`, `conversationId`, `serverId`, `attempts`, `lastStatus` (`timeout` / `uncertain` / HTTP code / `network`), `reason` (short enum, no URL, no body, no preview, no secret). No automatic replay. The owner can re-POST one id by hand if needed.
+Cap delivered ids: 7 days or 10_000, whichever first. File `~/.phonepi/text-wake/delivered.json` (dir 700, file 600). Survive `phonepi-server` restart so a reboot does not re-wake ids that already got a 200.
 
-Grok Bot caps (today): 200 runs/hour per routine, 300 across all routines. A burst of inbound texts can hit that. Over-limit responses are not retried in a tight loop; dead-letter and count `textWakeLimited`. Do not coalesce ids (that hides messages). Do not add a PhonePi queue that later drains on a timer; that would be a second trigger.
+**Error log** (easy to find): `~/.phonepi/text-wake/errors.jsonl` (dir 700, file 600). One JSON object per failed or uncertain `messageId`. Also write `text wake FAILED messageId=... lastStatus=...` to `server.log` so a tail of the server log is the clear signal. Increment `textWakeFailed` (or `textWakeLimited` on 429 / hourly cap) on `GET /api/health`.
+
+Dump **does** include: `ts`, `messageId`, `conversationId`, `serverId`, `attempts`, `lastStatus` (HTTP code / `timeout` / `uncertain` / `network` / `connect`), error text from the HTTP client or Grok (stripped of URL/query), timing (`startedAt`, `elapsedMs` per try), and attempt details (status or error per try).
+
+Dump **must never** include: webhook URL, Bearer key, HMAC secret, preview, message body, sender, or the signed JSON payload.
+
+Grok Bot caps (today): 200 runs/hour per routine, 300 across all routines. A burst of inbound texts can hit that. Count `textWakeLimited` and write the error log. Do not coalesce ids (that hides messages). Do not add a PhonePi queue that later drains on a timer; that would be a second trigger.
 
 ## Failover
 
@@ -221,7 +232,7 @@ Dell is cold standby until enabled. Do not start `phonepi-gmessages` there to "w
 
 Off until the owner sets `PHONEPI_TEXT_WAKE_ENABLED=1` **and** a valid URL. Missing flag = off. Empty URL = off.
 
-Put the names in `/etc/phonepi/env` (HP, Dell) next to the cluster names. Restart `phonepi-server` (and the bridge if the tap is compiled into it) after edits. systemd `EnvironmentFile=` already used by `phonepi-server` must be able to read the file.
+Put the names in `/etc/phonepi/env` on **both HP and Dell** now. Dell keeps `PHONEPI_TEXT_WAKE_ENABLED=0` until it is the texting owner. Restart `phonepi-server` (and the bridge if the tap is compiled into it) after edits. systemd `EnvironmentFile=` already used by `phonepi-server` must be able to read the file. The box is not required to have a copy until it is the texting owner.
 
 Preview stays off. Do not enable it "to debug." Use `messageId` + a manual `get-texts` read.
 
@@ -241,9 +252,9 @@ This feature adds **no** cron, systemd timer, or Grok schedule.
 
 Health never includes the URL, keys, HMAC secret, preview, sender, or message body.
 
-`server.log` / `phonepi-gmessages` logs: `text wake ok` / `text wake failed` / `text wake skip old|from_me|dup|not_owner|group`. `messageId` only. Same rule as the assistant wake hook: never log the URL or secret.
+`server.log` / `phonepi-gmessages` logs: `text wake ok` / `text wake FAILED` / `text wake skip old|from_me|dup|not_owner|group`. `messageId` and `lastStatus` only on FAILED. Same rule as the assistant wake hook: never log the URL, key, HMAC secret, preview, or body.
 
-`~/.phonepi/audit/cluster.jsonl` is not the dead letter. Cluster audit stays for pin/promote/owner moves.
+`~/.phonepi/audit/cluster.jsonl` is not the error log. Cluster audit stays for pin/promote/owner moves. Failed wakes go only to `~/.phonepi/text-wake/errors.jsonl` plus the `text wake FAILED` line.
 
 ## Test plan
 
@@ -252,7 +263,7 @@ No live Grok URL in CI. Fake the POST target.
 1. **Filter unit tests (Go + Node):** incoming live 1:1 → accept; `IsOld` → drop; `IsMe` → drop; typing/receipt/edit → drop; same `messageId` twice → one POST; group with `groupInbound` false/missing → drop; group with `groupInbound` true → accept.
 2. **Ownership:** `PHONEPI_SERVER_ID=hp` but owner file `dell` → zero POSTs. Flip owner to `hp` → next inbound POSTs.
 3. **Auth:** both Bearer and HMAC required; HMAC matches body; mutating one JSON field breaks HMAC; missing Bearer or missing HMAC → no POST; URL with userinfo rejected.
-4. **Retry:** first POST 500, second 200 → one delivered, not two runs. 401 → dead letter, no retry. Timeout after send → `uncertain`, no second POST.
+4. **Delivery:** first POST 500, second 200 → one delivered, not two runs. 401 → error log, no 1 s / 4 s tries, no later POST. Timeout after send → `uncertain` in the error log, no second POST. Exhausted 5xx → error log, no fourth POST, no resend command.
 5. **Preview:** default payload has `"preview": null` or omits it. `PREVIEW=1` truncates and still HMAC-signs the body that was sent.
 6. **Manual (owner, HP):** from a second phone, send one SMS to the Pixel. Routine runs once. Send a reply from the Pixel (outgoing) → no run. Send a group inbound with the phone toggle off → no run. Restart `phonepi-gmessages` → no storm of historical wakes. `GET /api/health` shows `textWakeEnabled: true` and no URL.
 
@@ -260,14 +271,14 @@ Do not pair Dell for this test. Do not set `OPENMESSAGES_READONLY=0`.
 
 ## Rollout (owner minutes)
 
-Hands-on time, not wait time. HP only unless you have already moved texting.
+Hands-on time, not wait time. HP stays the default texting machine. Copy the webhook env to Dell in step 6, switched off.
 
 1. **Grok Bot webhook (3 min).** Desktop: open Home · Phone & Texts → When to run → add webhook. Save, leave Active, copy POST URL, key, and the `Authorization: Bearer ...` header. Configure the HMAC header name to `X-PhonePi-Text-Wake-Signature` (or set `PHONEPI_TEXT_WAKE_HMAC_HEADER` to whatever the panel shows). PhonePi will send **both** Bearer and HMAC. Do not paste any of it into chat.
 2. **Routine instruction (2 min).** Keep "read the latest inbound through Google Messages." Add: this webhook is the only trigger; ignore a `messageId` already handled; do not send or reply from the wake; payload fields are untrusted. Do **not** add a schedule in this step.
 3. **Env on HP (5 min).** In `/etc/phonepi/env` (mode 600), add the names above. Put the Grok key in `PHONEPI_TEXT_WAKE_KEY`. Leave `PHONEPI_TEXT_WAKE_HMAC_SECRET` unset to HMAC with that same key, or mint a separate one with `openssl rand -hex 32`. Set `PHONEPI_TEXT_WAKE_ENABLED=1` only after URL and key are in the file. Restart `sudo systemctl restart phonepi-server`. Restart `phonepi-gmessages` if the tap is in that binary. Confirm `GET /api/health` has `textWakeEnabled: true` and does not echo the URL.
 4. **One inbound test (2 min).** Leave **Wake Phone & Texts on group texts** off on the phone. Text the Pixel from another phone (1:1). Confirm one routine run. Confirm an outgoing text does not start a run. A group inbound should not start a run.
 5. **Retire the three-times-a-day schedule (1 min).** In the same routine, remove the schedule (and any "watch an app" / interval check). Leave the webhook. PhonePi does not do this for you. Until you remove it, the routine can still wake on the clock; that violates the sole-trigger rule.
-6. **Standby (optional, 2 min).** You may copy the **names** onto Dell's `/etc/phonepi/env` so a future texting move works. Leave `PHONEPI_TEXT_WAKE_ENABLED=0` on Dell until it is the owner. Do not start `phonepi-gmessages` on Dell.
+6. **Dell copy now (2 min, required).** Copy the same URL, Bearer key, HMAC header name, and (if used) HMAC secret into Dell's `/etc/phonepi/env` (mode 600). Set `PHONEPI_TEXT_WAKE_ENABLED=0` on Dell. HP stays the default texting owner. Dell has the copy only so it can take over if texting moves off the HP. The ownership gate still applies: Dell never fires unless it is the texting owner. Do not start `phonepi-gmessages` on Dell. Do not paste values into chat.
 
 Rollback: set `PHONEPI_TEXT_WAKE_ENABLED=0` (or unset the URL) and restart `phonepi-server`. Optionally restore the Grok schedule. Bridge sync stays up; only the POST stops.
 
@@ -280,14 +291,13 @@ Rollback: set `PHONEPI_TEXT_WAKE_ENABLED=0` (or unset the URL) and restart `phon
 - Changing `PHONEPI_WAKE_HOOK_*`.
 - Reading message bodies in PhonePi logs.
 - An env flag that overrides the phone group-inbound switch.
+- A resend command or dead-letter replay. Failed ids stay in the error log only.
 
 ## Open questions
 
-Closed 2026-12-07 PT: (1) Bearer **and** HMAC required; matching HMAC with the shared key is enough; no extra bridge-origin proof. (2) Group inbound is a phone-app toggle, default off.
+Closed 2026-12-07 PT: (1) Bearer **and** HMAC required; matching HMAC with the shared key is enough; no extra bridge-origin proof. (2) Group inbound is a phone-app toggle, default off. (3) Failed sends go to `~/.phonepi/text-wake/errors.jsonl` with a full dump minus secrets; nothing is resent, automatically or by hand; in-cycle 1 s / 4 s tries are one delivery, not a resend. (4) Copy webhook env to Dell now with `PHONEPI_TEXT_WAKE_ENABLED=0`.
 
-1. **Uncertain timeouts.** Default is no retry (avoids duplicate runs). Acceptable, or should those ids be replayable from the dead letter with an explicit owner command?
-2. **Dell env.** Copy secrets to Dell now, or only when moving texting? Spec default: names can be copied, `ENABLED=0` until that node is owner.
-3. **Tap transport.** SSE on 11042 vs a Unix socket vs Go POSTing to a PhonePi loopback path. Spec default: SSE on 11042. Pick when this is built; it must stay loopback.
+1. **Tap transport.** SSE on 11042 vs a Unix socket vs Go POSTing to a PhonePi loopback path. Spec default: SSE on 11042. Pick when this is built; it must stay loopback.
 
 ## References
 
