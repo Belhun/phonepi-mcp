@@ -27,6 +27,7 @@ import { NOTIFICATION_LOG_TOOL_SCHEMAS } from "./notification-log-tools.js";
 import { openAssistantStore } from "./assistant-events.js";
 import { ASSISTANT_TOOL_SCHEMAS } from "./assistant-tools.js";
 import { WakeHook } from "./wake-hook.js";
+import { TextWakeListener } from "./text-wake.js";
 import {
   NotificationPoller,
   captureEnabledFromEnv,
@@ -131,6 +132,16 @@ class PhonePiMCPServer {
   private notificationPoller: NotificationPoller | null = null;
   private assistantStore = openAssistantStore();
   private wakeHook = new WakeHook();
+  private textWake = new TextWakeListener(
+    undefined,
+    undefined,
+    undefined,
+    (line) => console.error(line),
+    undefined,
+    process.env,
+    undefined,
+    (status) => this.pushTextWakeStatus(status)
+  );
   private readAuth = loadReadAuth();
 
   constructor(
@@ -205,12 +216,17 @@ class PhonePiMCPServer {
       notificationCaptureStatus: () => this.notificationCaptureStatus(),
       assistantStore: this.assistantStore,
       wakeHookStatus: () => this.wakeHook.status(),
+      textWakeStatus: () => this.textWake.status(),
+      textWakeGroupInbound: () => this.textWake.groupInbound(),
       readAuth: this.readAuth,
       cluster: {
         config: loadClusterConfig(),
         phoneConnected: () => this.isPhoneOpen(),
         wsListening: () => this.wss != null && this.wsListening,
         readAuth: this.readAuth,
+        textWakeGroupInbound: () => this.textWake.groupInbound(),
+        textWakeFailed: () => this.textWake.status().textWakeFailed,
+        textWakeLimited: () => this.textWake.status().textWakeLimited,
       },
     });
   }
@@ -667,6 +683,7 @@ class PhonePiMCPServer {
           void this.processIncomingMessage(socket, data);
         },
       });
+      this.pushTextWakeStatus(this.textWake.status(), ws);
     });
 
     // Start the ping interval
@@ -754,6 +771,13 @@ class PhonePiMCPServer {
         if (!this.session.notePong(ws)) {
           console.error("[WebSocket] Ignored pong from a stale socket");
         }
+      } else if (message.type === "text_wake_prefs") {
+        if (!this.session.isCurrent(ws)) {
+          console.error("[WebSocket] Ignored text wake prefs from a stale socket");
+          return;
+        }
+        this.textWake.setPrefs(message.groupInbound === true);
+        this.pushTextWakeStatus(this.textWake.status(), ws);
       } else if (message.type === "send_text_log") {
         if (!this.session.isCurrent(ws)) {
           console.error("[WebSocket] Ignored send log from a stale socket");
@@ -1809,8 +1833,28 @@ class PhonePiMCPServer {
     });
   }
 
+  private pushTextWakeStatus(
+    status: ReturnType<TextWakeListener["status"]>,
+    socket?: WebSocket
+  ): void {
+    const phone = socket ?? this.session.currentSocket();
+    if (!phone) return;
+    try {
+      phone.send(
+        JSON.stringify({
+          type: "text_wake_status",
+          failed: status.textWakeFailed,
+          limited: status.textWakeLimited,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }
+
   private async cleanup() {
     console.error("Cleaning up server...");
+    this.textWake.stop();
     this.notificationPoller?.stop();
     stopGmessagesSidecar();
 
@@ -1868,6 +1912,7 @@ class PhonePiMCPServer {
     });
 
     await ensureGmessagesSidecar();
+    this.textWake.start();
 
     // Start the server with the appropriate transport
     if (useStdio) {

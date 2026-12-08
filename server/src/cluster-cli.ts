@@ -8,11 +8,14 @@
  *   phonepi-cluster promote <id> --confirm
  *   phonepi-cluster demote <id> --confirm
  *   phonepi-cluster texting-owner <id> --confirm [--force]
+ *   phonepi-cluster text-wake-setup --confirm [--standby] [--allow-box]
+ *   phonepi-cluster text-wake-rotate-feed --confirm [--allow-box]
  */
 
 import http from "http";
 import { loadClusterConfig, failoverOrder } from "./cluster-config.js";
 import { DEFAULT_HTTP_PORT } from "./loopback-http.js";
+import { applyTextWakeSetup } from "./text-wake-setup.js";
 
 const env = process.env;
 const config = loadClusterConfig(env);
@@ -35,7 +38,9 @@ function usage(code: number): never {
        phonepi-cluster pin hp|dell|box|auto --confirm
        phonepi-cluster promote <id> --confirm
        phonepi-cluster demote <id> --confirm
-       phonepi-cluster texting-owner <id> --confirm [--force]`);
+       phonepi-cluster texting-owner <id> --confirm [--force]
+       phonepi-cluster text-wake-setup --confirm [--standby] [--allow-box]
+       phonepi-cluster text-wake-rotate-feed --confirm [--allow-box]`);
   process.exit(code);
 }
 
@@ -136,6 +141,29 @@ async function main(): Promise<void> {
   if (!hasConfirm(argv)) {
     console.error("refusing without --confirm");
     usage(2);
+  }
+
+  if (cmd === "text-wake-setup" || cmd === "text-wake-rotate-feed") {
+    const result = applyTextWakeSetup({
+      confirm: true,
+      standby: argv.includes("--standby"),
+      allowBox: argv.includes("--allow-box"),
+      rotateFeed: cmd === "text-wake-rotate-feed",
+      url: env.PHONEPI_TEXT_WAKE_URL,
+      key: env.PHONEPI_TEXT_WAKE_KEY,
+      hmacSecret: env.PHONEPI_TEXT_WAKE_HMAC_SECRET,
+      restart: true,
+    });
+    if (!result.ok) {
+      console.error(result.error ?? "text wake setup failed");
+      process.exit(1);
+    }
+    console.log(
+      result.createdToken
+        ? "text wake env updated (feed token generated on this machine)"
+        : "text wake env updated"
+    );
+    return;
   }
 
   if (cmd === "pin" || cmd === "promote" || cmd === "demote" || cmd === "texting-owner") {

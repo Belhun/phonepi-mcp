@@ -291,6 +291,12 @@ test("GET /api/health reports ports, phone state, and empty history", async () =
         "ok",
         "phoneConnected",
         "phonePermissions",
+        "textWakeDelivered",
+        "textWakeDropped",
+        "textWakeEnabled",
+        "textWakeFailed",
+        "textWakeFeedTokenConfigured",
+        "textWakeLimited",
         "wakeHookEnabled",
         "wsListening",
         "wsPort",
@@ -298,6 +304,10 @@ test("GET /api/health reports ports, phone state, and empty history", async () =
       assert.equal(res.json.wsListening, true);
       assert.equal(res.json.wakeHookEnabled, false);
       assert.equal(res.json.hookFailed, 0);
+      assert.equal(res.json.textWakeEnabled, false);
+      assert.equal(res.json.textWakeFeedTokenConfigured, false);
+      assert.equal(res.json.textWakeDelivered, 0);
+      assert.equal(res.json.textWakeFailed, 0);
       assert.equal(res.json.ok, true);
       assert.equal(res.json.phoneConnected, false);
       assert.equal(res.json.wsPort, 11041);
@@ -309,7 +319,8 @@ test("GET /api/health reports ports, phone state, and empty history", async () =
       assert.equal(res.json.lastPongAt, null);
       assert.equal(res.json.phonePermissions, null);
       assert.deepEqual(res.json.missingPermissions, []);
-      assert.doesNotMatch(res.raw, /contact|snippet|token|battery/i);
+      assert.doesNotMatch(res.raw, /contact|snippet|battery/i);
+      assert.equal(res.raw.toLowerCase().includes("bearer"), false);
     }
   );
 });

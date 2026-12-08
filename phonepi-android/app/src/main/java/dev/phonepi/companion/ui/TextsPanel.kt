@@ -28,6 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.phonepi.companion.textsend.InVehicleMonitor
+import dev.phonepi.companion.textsend.PhoneUplink
 import dev.phonepi.companion.textsend.SendTextController
 import dev.phonepi.companion.textsend.SendTextPrefs
 
@@ -46,6 +47,8 @@ fun TextsPanel(modifier: Modifier = Modifier) {
     var allow by remember(refreshKey) { mutableStateOf(SendTextPrefs.allowRequests(context)) }
     var attributed by remember(refreshKey) { mutableStateOf(SendTextPrefs.allowAttributed(context)) }
     var driving by remember(refreshKey) { mutableStateOf(SendTextPrefs.drivingMode(context)) }
+    var groupInbound by remember(refreshKey) { mutableStateOf(SendTextPrefs.groupInbound(context)) }
+    val failedWakes by remember(refreshKey) { mutableStateOf(SendTextPrefs.failedWakesCount(context)) }
     val needed = remember(refreshKey) { missingTextPermissions(context) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -104,6 +107,20 @@ fun TextsPanel(modifier: Modifier = Modifier) {
             SendTextPrefs.setDrivingMode(context, on)
             driving = on
         }
+        ToggleRow("Wake Phone & Texts on group texts", groupInbound) { on ->
+            SendTextPrefs.setGroupInbound(context, on)
+            groupInbound = on
+            PhoneUplink.send?.invoke(SendTextPrefs.textWakePrefsFrame(context))
+        }
+        Text(
+            "Failed wakes: $failedWakes",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "Group texts stay off until you turn this on. Failed wakes is a count only; there is no push.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Text(
             "Driving mode reads the text aloud and listens for send or cancel. " +
                 "Cancel, silence, or anything that is not a clear send leaves the notification so you can tap it.",

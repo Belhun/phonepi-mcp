@@ -47,6 +47,12 @@ sealed interface WsMessage {
         val status: String,
     ) : WsMessage
 
+    /** Failed-wake counters from the texting owner. No URL, body, or secrets. */
+    data class TextWakeStatus(
+        val failed: Int,
+        val limited: Int,
+    ) : WsMessage
+
     /** Ack for a prompt or reply the phone queued until the box stored it. */
     data class AssistantAck(
         val id: String,
@@ -81,6 +87,10 @@ sealed interface WsMessage {
                     title = obj["title"]?.jsonPrimitive?.contentOrNull?.take(80) ?: "activity",
                     detail = obj["detail"]?.jsonPrimitive?.contentOrNull?.take(240).orEmpty(),
                     status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "info",
+                )
+                "text_wake_status" -> TextWakeStatus(
+                    failed = obj["failed"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+                    limited = obj["limited"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
                 )
                 "assistant_ack" -> AssistantAck(
                     id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),

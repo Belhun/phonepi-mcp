@@ -74,6 +74,7 @@ import dev.phonepi.companion.textsend.GetSendStatusTool
 import dev.phonepi.companion.textsend.PhoneUplink
 import dev.phonepi.companion.textsend.RequestSendTextTool
 import dev.phonepi.companion.textsend.SendLogOutbox
+import dev.phonepi.companion.textsend.SendTextPrefs
 import dev.phonepi.companion.wear.WearPromptOutbox
 import dev.phonepi.companion.wear.WearStatePublisher
 import dev.phonepi.companion.tools.UpdateContactTool
@@ -176,6 +177,7 @@ class ConnectionService : Service() {
                 WearPromptOutbox.flush(applicationContext)
                 AssistantOutbox.flush(applicationContext)
                 WearStatePublisher.publish(applicationContext)
+                PhoneUplink.send?.invoke(SendTextPrefs.textWakePrefsFrame(applicationContext))
             },
         )
         PhoneUplink.attach { text -> manager.sendFrame(text) }
