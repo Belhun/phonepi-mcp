@@ -44,6 +44,9 @@ export interface ServerStatus {
   textingEpoch: number;
   bridge: BridgeState;
   error?: string;
+  textWakeGroupInbound?: boolean | null;
+  textWakeFailed?: number;
+  textWakeLimited?: number;
 }
 
 export interface ClusterSnapshot {
@@ -213,6 +216,9 @@ export function localStatus(options: {
   version?: string;
   commit?: string;
   nowMs?: number;
+  textWakeGroupInbound?: boolean | null;
+  textWakeFailed?: number;
+  textWakeLimited?: number;
 }): ServerStatus {
   const { config } = options;
   const self = config.selfId
@@ -237,6 +243,9 @@ export function localStatus(options: {
       textingEpoch: options.textingEpoch ?? 0,
       bridge: options.bridge,
       error: "PHONEPI_SERVER_ID is required",
+      textWakeGroupInbound: options.textWakeGroupInbound ?? null,
+      textWakeFailed: options.textWakeFailed ?? 0,
+      textWakeLimited: options.textWakeLimited ?? 0,
     };
   }
   return {
@@ -256,6 +265,9 @@ export function localStatus(options: {
     textingOwner: options.textingOwner,
     textingEpoch: options.textingEpoch ?? 0,
     bridge: options.bridge,
+    textWakeGroupInbound: options.textWakeGroupInbound ?? null,
+    textWakeFailed: options.textWakeFailed ?? 0,
+    textWakeLimited: options.textWakeLimited ?? 0,
   };
 }
 
@@ -383,6 +395,14 @@ export function parsePeerStatus(
     textingOwner,
     textingEpoch: Number.isInteger(epoch) && epoch >= 0 ? epoch : 0,
     bridge,
+    textWakeGroupInbound:
+      rec.textWakeGroupInbound === true
+        ? true
+        : rec.textWakeGroupInbound === false
+          ? false
+          : null,
+    textWakeFailed: finiteInt(rec.textWakeFailed),
+    textWakeLimited: finiteInt(rec.textWakeLimited),
   };
 }
 

@@ -93,6 +93,9 @@ export interface ClusterHttpContext {
   ) => Promise<{ status: number }>;
   log?: (line: string) => void;
   nowMs?: () => number;
+  textWakeGroupInbound?: () => boolean | null;
+  textWakeFailed?: () => number;
+  textWakeLimited?: () => number;
 }
 
 export function isClusterPath(pathname: string): boolean {
@@ -493,6 +496,9 @@ export async function buildLocalStatus(ctx: ClusterHttpContext): Promise<ServerS
     pin: readPin(ctx.config.servers, env),
     textingOwner: record?.owner ?? null,
     textingEpoch: record?.epoch ?? 0,
+    textWakeGroupInbound: ctx.textWakeGroupInbound?.() ?? null,
+    textWakeFailed: ctx.textWakeFailed?.() ?? 0,
+    textWakeLimited: ctx.textWakeLimited?.() ?? 0,
   });
 }
 

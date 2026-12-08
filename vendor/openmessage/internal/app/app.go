@@ -16,6 +16,7 @@ type App struct {
 	Client       *client.Client
 	Store        *db.Store
 	EventHandler *client.EventHandler
+	Feed         *client.EventFeed
 	Logger       zerolog.Logger
 	DataDir      string
 	SessionPath  string
@@ -67,6 +68,7 @@ func New(logger zerolog.Logger) (*App, error) {
 
 	app := &App{
 		Store:       store,
+		Feed:        client.NewEventFeed(),
 		Logger:      logger,
 		DataDir:     dataDir,
 		SessionPath: sessionPath,
@@ -91,8 +93,12 @@ func (a *App) LoadAndConnect() error {
 		Logger:      a.Logger,
 		SessionPath: a.SessionPath,
 		Client:      cli,
+		Feed:        a.Feed,
 		OnDisconnect: func() {
 			a.Connected.Store(false)
+			if a.Feed != nil {
+				a.Feed.MarkListenLost(0)
+			}
 			a.Logger.Warn().Msg("Disconnected from Google Messages")
 		},
 	}

@@ -7,6 +7,7 @@ import dev.phonepi.companion.health.HealthSync
 import dev.phonepi.companion.history.LocationHistorySync
 import dev.phonepi.companion.presence.PresenceSync
 import dev.phonepi.companion.log.ActivityLog
+import dev.phonepi.companion.textsend.SendTextPrefs
 import dev.phonepi.companion.usage.UsageSync
 import dev.phonepi.companion.protocol.ToolRouter
 import dev.phonepi.companion.protocol.WsMessage
@@ -568,6 +569,8 @@ class WebSocketManager(
                         msg.retryable,
                         msg.retryAfterSec,
                     )
+                is WsMessage.TextWakeStatus ->
+                    SendTextPrefs.setWakeCounts(appContext, msg.failed, msg.limited)
                 is WsMessage.Unknown -> Log.v(TAG, "ignored frame type=${msg.type}")
             }
         }

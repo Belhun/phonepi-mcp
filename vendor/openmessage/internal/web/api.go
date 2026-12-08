@@ -47,6 +47,9 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 
 	if toolApp != nil {
 		RegisterToolBridge(mux, toolApp)
+		registerEventFeed(mux, toolApp.Feed, logger)
+	} else {
+		registerEventFeed(mux, nil, logger)
 	}
 
 	_ = mcpHandler // used in the return wrapper below

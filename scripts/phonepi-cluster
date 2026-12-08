@@ -5,6 +5,8 @@
 #   phonepi-cluster promote <id> --confirm
 #   phonepi-cluster demote <id> --confirm
 #   phonepi-cluster texting-owner <id> --confirm
+#   phonepi-cluster text-wake-setup --confirm [--standby] [--allow-box]
+#   phonepi-cluster text-wake-rotate-feed --confirm [--allow-box]
 set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)
 CLI="$SCRIPT_DIR/../server/dist/cluster-cli.js"

@@ -3,7 +3,9 @@ package client
 import (
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
@@ -22,6 +24,7 @@ type EventHandler struct {
 	SessionPath  string
 	Client       *Client
 	OnDisconnect OnDisconnect
+	Feed         *EventFeed
 }
 
 func (h *EventHandler) Handle(rawEvt any) {
@@ -38,15 +41,27 @@ func (h *EventHandler) Handle(rawEvt any) {
 		h.Logger.Info().Str("phone_id", evt.PhoneID).Msg("Pairing successful")
 	case *events.ListenFatalError:
 		h.Logger.Error().Err(evt.Error).Msg("Listen fatal error")
+		if h.Feed != nil {
+			h.Feed.MarkListenLost(0)
+		}
 		if h.OnDisconnect != nil {
 			h.OnDisconnect()
 		}
 	case *events.ListenTemporaryError:
 		h.Logger.Warn().Err(evt.Error).Msg("Listen temporary error")
+		if h.Feed != nil {
+			h.Feed.MarkListenLost(0)
+		}
 	case *events.ListenRecovered:
 		h.Logger.Info().Msg("Listen recovered")
+		if h.Feed != nil {
+			h.Feed.MarkListenLive()
+		}
 	case *events.PhoneNotResponding:
 		h.Logger.Warn().Msg("Phone not responding")
+		if h.Feed != nil {
+			h.Feed.MarkListenLost(0)
+		}
 	case *events.PhoneRespondingAgain:
 		h.Logger.Info().Msg("Phone responding again")
 	default:
@@ -59,6 +74,9 @@ func (h *EventHandler) handleClientReady(evt *events.ClientReady) {
 		Str("session_id", evt.SessionID).
 		Int("conversations", len(evt.Conversations)).
 		Msg("Client ready")
+	if h.Feed != nil {
+		h.Feed.MarkListenLive()
+	}
 
 	for _, conv := range evt.Conversations {
 		h.handleConversation(conv)
@@ -117,6 +135,54 @@ func (h *EventHandler) handleMessage(evt *libgm.WrappedMessage) {
 		Str("from", senderName).
 		Bool("is_old", evt.IsOld).
 		Msg("Stored message")
+
+	h.publishInbound(evt, dbMsg, senderName, senderNumber)
+}
+
+func (h *EventHandler) publishInbound(evt *libgm.WrappedMessage, dbMsg *db.Message, senderName, senderNumber string) {
+	if h.Feed == nil || dbMsg == nil {
+		return
+	}
+	lost, had := h.Feed.Window()
+	kind := ClassifyInbound(FilterInput{
+		MessageID:      dbMsg.MessageID,
+		ConversationID: dbMsg.ConversationID,
+		IsMe:           dbMsg.IsFromMe,
+		IsOld:          evt.IsOld,
+		Status:         dbMsg.Status,
+		Body:           dbMsg.Body,
+		HasMedia:       dbMsg.MediaID != "",
+		TimestampMS:    dbMsg.TimestampMS,
+		ListenLostAtMS: lost,
+		HadLiveListen:  had,
+		NowMS:          time.Now().UnixMilli(),
+	})
+	if kind == InboundDrop {
+		return
+	}
+	isGroup := false
+	if h.Store != nil && dbMsg.ConversationID != "" {
+		if conv, err := h.Store.GetConversation(dbMsg.ConversationID); err == nil && conv != nil {
+			isGroup = conv.IsGroup
+		}
+	}
+	receivedAt := ""
+	if dbMsg.TimestampMS > 0 {
+		receivedAt = time.UnixMilli(dbMsg.TimestampMS).UTC().Format(time.RFC3339)
+	}
+	preview := ""
+	if os.Getenv("PHONEPI_TEXT_WAKE_PREVIEW") == "1" {
+		preview = TruncatePreview(dbMsg.Body, 80)
+	}
+	h.Feed.Publish(FeedEvent{
+		MessageID:      dbMsg.MessageID,
+		ConversationID: dbMsg.ConversationID,
+		Sender:         DisplaySender(senderName, senderNumber),
+		ReceivedAt:     receivedAt,
+		IsGroup:        isGroup,
+		IsOld:          kind == InboundCatchup,
+		Preview:        preview,
+	})
 }
 
 func (h *EventHandler) handleConversation(conv *gmproto.Conversation) {

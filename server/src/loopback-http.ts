@@ -31,6 +31,7 @@ import { isPresenceReadTool, runPresenceRead } from "./presence-tools.js";
 import { AssistantStore, openAssistantStore } from "./assistant-events.js";
 import { isAssistantReadTool, runAssistantRead } from "./assistant-tools.js";
 import type { WakeHookStatus } from "./wake-hook.js";
+import type { TextWakeStatus } from "./text-wake-config.js";
 import {
   authorizeCommandToken,
   tokenFromHttpRequest,
@@ -114,6 +115,9 @@ export interface StartLoopbackHttpOptions {
   assistantStore?: AssistantStore;
   /** Wake hook counters for GET /api/health. Never includes the URL or secret. */
   wakeHookStatus?: () => WakeHookStatus;
+  /** Incoming-text webhook counters. Never includes URL, keys, or bodies. */
+  textWakeStatus?: () => TextWakeStatus;
+  textWakeGroupInbound?: () => boolean | null;
   /** Sensitive-read tokens. Defaults to PHONEPI_READ_TOKEN / read-bots.json. */
   readAuth?: ReadAuthState;
   /** Host allowlist. Defaults to 127.0.0.1, localhost, [::1] plus PHONEPI_HTTP_HOSTS. */
@@ -295,6 +299,14 @@ async function handleRequest(
       wakeHookEnabled: false,
       hookFailed: 0,
     };
+    const textWake = options.textWakeStatus?.() ?? {
+      textWakeEnabled: false,
+      textWakeFeedTokenConfigured: false,
+      textWakeDelivered: 0,
+      textWakeFailed: 0,
+      textWakeLimited: 0,
+      textWakeDropped: 0,
+    };
     const wsListening = options.wsListening?.() ?? true;
     sendJson(res, 200, {
       ok: wsListening,
@@ -314,6 +326,12 @@ async function handleRequest(
         typeof wake.hookFailed === "number" && Number.isFinite(wake.hookFailed)
           ? wake.hookFailed
           : 0,
+      textWakeEnabled: textWake.textWakeEnabled === true,
+      textWakeFeedTokenConfigured: textWake.textWakeFeedTokenConfigured === true,
+      textWakeDelivered: finiteCount(textWake.textWakeDelivered),
+      textWakeFailed: finiteCount(textWake.textWakeFailed),
+      textWakeLimited: finiteCount(textWake.textWakeLimited),
+      textWakeDropped: finiteCount(textWake.textWakeDropped),
     });
     return;
   }
@@ -936,7 +954,15 @@ function clusterContextFrom(options: StartLoopbackHttpOptions): ClusterHttpConte
     fetchPeer: cluster?.fetchPeer,
     postPeer: cluster?.postPeer,
     log: cluster?.log ?? options.log,
+    textWakeGroupInbound:
+      cluster?.textWakeGroupInbound ?? options.textWakeGroupInbound,
+    textWakeFailed: cluster?.textWakeFailed,
+    textWakeLimited: cluster?.textWakeLimited,
   };
+}
+
+function finiteCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function listenExtraHttpBinds(options: {
