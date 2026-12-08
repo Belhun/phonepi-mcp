@@ -14,5 +14,6 @@ Index of feature docs. The combined setup list for Alex is [ALEX-CHECKLIST.md](A
 | [location-timeline-feasibility.md](location-timeline-feasibility.md) | Why PhonePi cannot pull Google Timeline |
 | [LEARNINGS.md](LEARNINGS.md) | Standing notes for this repo |
 | [CLUSTER.md](CLUSTER.md) | HP > Dell > box cluster, status/control, deploy env names |
+| [specs/webhook-message-trigger.md](specs/webhook-message-trigger.md) | Design only: incoming-text webhook for Home · Phone & Texts (no code) |
 
 Companion **0.3.8** (versionCode **20**). Server **1.0.30**. Wear app **0.1.0** (versionCode **1**). Cluster: HP primary, Dell standby, box fallback. See [CLUSTER.md](CLUSTER.md).
