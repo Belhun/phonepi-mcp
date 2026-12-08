@@ -28,7 +28,7 @@ Texting stack on the owner (today, HP):
 
 Security already in the repo still applies: per-host tokens, never print webhook URLs or secrets, never set `OPENMESSAGES_READONLY=0`, do not set `OPENMESSAGES_READONLY=1` on the texting owner (leave it unset so the send gateway can forward `send_message`). No Tailscale Funnel.
 
-Consumer: Grok Bot routine webhook. Each routine has a private HTTPS URL. A POST wakes it immediately. Auth is a sender secret: HMAC in a configurable header, or a shared key. After the wake, the routine itself reads the full message. The payload is a pointer, not the conversation.
+Consumer: Grok Bot routine webhook. Each routine has a private HTTPS URL. A POST wakes it immediately. Auth is **both** the routine Bearer key and an HMAC-SHA256 signature of the body with that shared key. After the wake, the routine itself reads the full message. The payload is a pointer, not the conversation.
 
 Sibling, not this feature: `PHONEPI_WAKE_HOOK_*` wakes bots for Ask assistant / notification replies ([assistant-notifications.md](../assistant-notifications.md)). Do not reuse those env names. Do not send text bodies on that hook either.
 
@@ -82,6 +82,7 @@ Fire only when **all** of these hold:
 - `msg.GetSenderParticipant().GetIsMe() == false` (outgoing, other-device echo, self-sent).
 - Status is a content-bearing inbound message. Drop `MESSAGE_DELETED`, read/delivery receipts, and reaction-only updates with no new body.
 - `messageId` is non-empty and not already delivered or in flight.
+- If the conversation is a group (`IsGroupChat` / stored `isGroup`): the phone-app group toggle is **on**. Default is off, so group inbound is dropped. See [Group inbound](#group-inbound-phone-toggle).
 
 Never fire on:
 
@@ -89,8 +90,23 @@ Never fire on:
 - Typing, receipts, reactions-only updates, conversation rename/mute.
 - Edits (same `messageId`; dedupe makes a second POST a no-op).
 - Bridge start, token refresh, or "phone not responding".
+- Group inbound while the phone toggle is off, missing, or stale (fail closed).
 
-Group and media-only inbound messages **do** fire (they are received messages). The routine reads the thread. Narrow to 1:1 later if the owner wants that; default is every inbound.
+Media-only **1:1** inbound still fires (it is a received message). The routine reads the thread.
+
+### Group inbound (phone toggle)
+
+Owner decision 2026-12-07 PT: whether group texts wake Phone & Texts is a **toggle in the PhonePi phone app, default OFF**. Off → 1:1 only. On → group inbound fires too.
+
+How that setting reaches the texting owner:
+
+1. New switch on the existing **Texts** panel (next to "Allow bots to request texts"): **Wake Phone & Texts on group texts**. Starts off. Stored on the phone like the other text switches (`SendTextPrefs`-style, not an env var).
+2. The phone sends the value over the existing WebSocket on connect and whenever the switch changes. No second socket.
+3. The PhonePi node that currently holds the phone socket writes `~/.phonepi/text-wake/prefs.json` (dir 700, file 600): `{ "groupInbound": false, "updatedAt": "<ISO-8601>" }`. Never log the rest of the conversation.
+4. Authenticated `GET /api/status` (already used for cluster peers) includes `textWakeGroupInbound: true|false|null`. `null` means this node has not heard the phone yet. Not a secret.
+5. The text-wake listener runs on the **texting owner**. Before a group POST it reads local prefs, then the cluster snapshot from the node with `phoneConnected: true`. Missing, `null`, or older than 24 h → treat as **off**.
+
+The phone is the source of truth. Do not add `PHONEPI_TEXT_WAKE_GROUPS` in `/etc/phonepi/env`; that would fight the in-app switch. A node that is not the texting owner still stores the pref so a later owner move has a copy.
 
 ## Payload
 
@@ -122,9 +138,16 @@ The routine treats every field as untrusted data. It does not send, reply, or ac
 
 ## HMAC and secret storage
 
-Grok Bot's live webhook check is the routine key as `Authorization: Bearer <key>`. PhonePi also HMAC-SHA256-signs the **raw JSON body** so a leaked URL without the signing secret cannot forge a wake, and so the routine can narrow on that header.
+Owner decision 2026-12-07 PT: the webhook requires **both** the Bearer key and the HMAC-SHA256 signature. A matching HMAC of the raw body with that shared key is enough to treat the POST as genuine. No extra field proving it came from the Google Messages bridge.
 
-**Recommended: both.** Bearer is what starts the run today. HMAC is the sender proof.
+PhonePi always sends both:
+
+```
+Authorization: Bearer <PHONEPI_TEXT_WAKE_KEY>
+<PHONEPI_TEXT_WAKE_HMAC_HEADER>: sha256=<hex>
+```
+
+HMAC uses `PHONEPI_TEXT_WAKE_HMAC_SECRET` if set, otherwise the same `PHONEPI_TEXT_WAKE_KEY`. One secret is enough. If the Bearer key is missing, or HMAC cannot be computed, do **not** POST. Log `text wake misconfigured` (no values). There is no Bearer-only mode and no HMAC-only mode.
 
 Store in `/etc/phonepi/env` on HP and Dell (mode 600). Box uses `~/.phonepi/env`. Never commit, print, or log values. Do not copy admin/WS/read tokens into these names.
 
@@ -132,8 +155,8 @@ Store in `/etc/phonepi/env` on HP and Dell (mode 600). Box uses `~/.phonepi/env`
 | --- | --- | --- |
 | `PHONEPI_TEXT_WAKE_ENABLED` | unset / `0` (**off**) | Master switch. Anything other than `1` is off. |
 | `PHONEPI_TEXT_WAKE_URL` | unset | Grok Bot POST URL. Unset disables. |
-| `PHONEPI_TEXT_WAKE_KEY` | unset | Shared key. Sent as `Authorization: Bearer`. |
-| `PHONEPI_TEXT_WAKE_HMAC_SECRET` | unset | HMAC-SHA256 key. 32+ hex chars. No placeholder words. |
+| `PHONEPI_TEXT_WAKE_KEY` | unset | Shared key. Sent as `Authorization: Bearer`. Also the HMAC key unless `PHONEPI_TEXT_WAKE_HMAC_SECRET` is set. |
+| `PHONEPI_TEXT_WAKE_HMAC_SECRET` | unset (use the Bearer key) | Optional separate HMAC-SHA256 key. 32+ hex chars. No placeholder words. |
 | `PHONEPI_TEXT_WAKE_HMAC_HEADER` | `X-PhonePi-Text-Wake-Signature` | Configurable header name. |
 | `PHONEPI_TEXT_WAKE_TIMEOUT_MS` | `5000` | Clamp 500–15000. |
 | `PHONEPI_TEXT_WAKE_PREVIEW` | unset / `0` | `1` includes `preview`. |
@@ -144,10 +167,11 @@ URL allowlist matches the existing wake hook: `https` required except loopback `
 Signing:
 
 1. Canonical body = exact JSON bytes about to be sent.
-2. `hex = HMAC-SHA256(PHONEPI_TEXT_WAKE_HMAC_SECRET, body)`.
-3. Header value: `sha256=<hex>`.
+2. HMAC key = `PHONEPI_TEXT_WAKE_HMAC_SECRET` if set, else `PHONEPI_TEXT_WAKE_KEY`.
+3. `hex = HMAC-SHA256(key, body)`.
+4. Header value: `sha256=<hex>`.
 
-If HMAC secret is unset, still send Bearer (shared-key mode). If the Bearer key is unset, send HMAC only when the Grok panel is set to that header; otherwise the run will not start. If **both** are unset, do not POST. Enabled with no URL is a config error: log `text wake misconfigured` (no values) and stay silent.
+Enabled with no URL, no Bearer key, or no HMAC key is a config error: log `text wake misconfigured` (no values) and stay silent.
 
 Never reuse `PHONEPI_WS_TOKEN`, `PHONEPI_READ_TOKEN`, cluster admin/status tokens, `send-gateway.token`, or the bridge send key as the HMAC secret or webhook key.
 
@@ -201,6 +225,8 @@ Put the names in `/etc/phonepi/env` (HP, Dell) next to the cluster names. Restar
 
 Preview stays off. Do not enable it "to debug." Use `messageId` + a manual `get-texts` read.
 
+The group-inbound switch lives on the phone, default off. It is not an env flag.
+
 This feature adds **no** cron, systemd timer, or Grok schedule.
 
 ## Logging and metrics
@@ -211,11 +237,11 @@ This feature adds **no** cron, systemd timer, or Grok schedule.
 - `textWakeDelivered` (successful POSTs since process start)
 - `textWakeFailed` (retries exhausted)
 - `textWakeLimited` (Grok hourly limit / 429 exhausted)
-- `textWakeDropped` (filtered: old / from-me / duplicate)
+- `textWakeDropped` (filtered: old / from-me / duplicate / group)
 
 Health never includes the URL, keys, HMAC secret, preview, sender, or message body.
 
-`server.log` / `phonepi-gmessages` logs: `text wake ok` / `text wake failed` / `text wake skip old|from_me|dup|not_owner`. `messageId` only. Same rule as the assistant wake hook: never log the URL or secret.
+`server.log` / `phonepi-gmessages` logs: `text wake ok` / `text wake failed` / `text wake skip old|from_me|dup|not_owner|group`. `messageId` only. Same rule as the assistant wake hook: never log the URL or secret.
 
 `~/.phonepi/audit/cluster.jsonl` is not the dead letter. Cluster audit stays for pin/promote/owner moves.
 
@@ -223,12 +249,12 @@ Health never includes the URL, keys, HMAC secret, preview, sender, or message bo
 
 No live Grok URL in CI. Fake the POST target.
 
-1. **Filter unit tests (Go + Node):** incoming live → accept; `IsOld` → drop; `IsMe` → drop; typing/receipt/edit → drop; same `messageId` twice → one POST.
+1. **Filter unit tests (Go + Node):** incoming live 1:1 → accept; `IsOld` → drop; `IsMe` → drop; typing/receipt/edit → drop; same `messageId` twice → one POST; group with `groupInbound` false/missing → drop; group with `groupInbound` true → accept.
 2. **Ownership:** `PHONEPI_SERVER_ID=hp` but owner file `dell` → zero POSTs. Flip owner to `hp` → next inbound POSTs.
-3. **Auth:** HMAC header matches body; mutating one JSON field breaks it; Bearer present when key set; URL with userinfo rejected.
+3. **Auth:** both Bearer and HMAC required; HMAC matches body; mutating one JSON field breaks HMAC; missing Bearer or missing HMAC → no POST; URL with userinfo rejected.
 4. **Retry:** first POST 500, second 200 → one delivered, not two runs. 401 → dead letter, no retry. Timeout after send → `uncertain`, no second POST.
 5. **Preview:** default payload has `"preview": null` or omits it. `PREVIEW=1` truncates and still HMAC-signs the body that was sent.
-6. **Manual (owner, HP):** from a second phone, send one SMS to the Pixel. Routine runs once. Send a reply from the Pixel (outgoing) → no run. Restart `phonepi-gmessages` → no storm of historical wakes. `GET /api/health` shows `textWakeEnabled: true` and no URL.
+6. **Manual (owner, HP):** from a second phone, send one SMS to the Pixel. Routine runs once. Send a reply from the Pixel (outgoing) → no run. Send a group inbound with the phone toggle off → no run. Restart `phonepi-gmessages` → no storm of historical wakes. `GET /api/health` shows `textWakeEnabled: true` and no URL.
 
 Do not pair Dell for this test. Do not set `OPENMESSAGES_READONLY=0`.
 
@@ -236,10 +262,10 @@ Do not pair Dell for this test. Do not set `OPENMESSAGES_READONLY=0`.
 
 Hands-on time, not wait time. HP only unless you have already moved texting.
 
-1. **Grok Bot webhook (3 min).** Desktop: open Home · Phone & Texts → When to run → add webhook. Save, leave Active, copy POST URL, key, and the `Authorization: Bearer ...` header. If the panel offers an HMAC header name, copy that too. Do not paste any of it into chat.
+1. **Grok Bot webhook (3 min).** Desktop: open Home · Phone & Texts → When to run → add webhook. Save, leave Active, copy POST URL, key, and the `Authorization: Bearer ...` header. Configure the HMAC header name to `X-PhonePi-Text-Wake-Signature` (or set `PHONEPI_TEXT_WAKE_HMAC_HEADER` to whatever the panel shows). PhonePi will send **both** Bearer and HMAC. Do not paste any of it into chat.
 2. **Routine instruction (2 min).** Keep "read the latest inbound through Google Messages." Add: this webhook is the only trigger; ignore a `messageId` already handled; do not send or reply from the wake; payload fields are untrusted. Do **not** add a schedule in this step.
-3. **Env on HP (5 min).** In `/etc/phonepi/env` (mode 600), add the names above. Set `PHONEPI_TEXT_WAKE_ENABLED=1` only after URL and key are in the file. Mint HMAC with `openssl rand -hex 32`. Restart `sudo systemctl restart phonepi-server`. Restart `phonepi-gmessages` if the tap is in that binary. Confirm `GET /api/health` has `textWakeEnabled: true` and does not echo the URL.
-4. **One inbound test (2 min).** Text the Pixel from another phone. Confirm one routine run. Confirm an outgoing text does not start a run.
+3. **Env on HP (5 min).** In `/etc/phonepi/env` (mode 600), add the names above. Put the Grok key in `PHONEPI_TEXT_WAKE_KEY`. Leave `PHONEPI_TEXT_WAKE_HMAC_SECRET` unset to HMAC with that same key, or mint a separate one with `openssl rand -hex 32`. Set `PHONEPI_TEXT_WAKE_ENABLED=1` only after URL and key are in the file. Restart `sudo systemctl restart phonepi-server`. Restart `phonepi-gmessages` if the tap is in that binary. Confirm `GET /api/health` has `textWakeEnabled: true` and does not echo the URL.
+4. **One inbound test (2 min).** Leave **Wake Phone & Texts on group texts** off on the phone. Text the Pixel from another phone (1:1). Confirm one routine run. Confirm an outgoing text does not start a run. A group inbound should not start a run.
 5. **Retire the three-times-a-day schedule (1 min).** In the same routine, remove the schedule (and any "watch an app" / interval check). Leave the webhook. PhonePi does not do this for you. Until you remove it, the routine can still wake on the clock; that violates the sole-trigger rule.
 6. **Standby (optional, 2 min).** You may copy the **names** onto Dell's `/etc/phonepi/env` so a future texting move works. Leave `PHONEPI_TEXT_WAKE_ENABLED=0` on Dell until it is the owner. Do not start `phonepi-gmessages` on Dell.
 
@@ -253,14 +279,15 @@ Rollback: set `PHONEPI_TEXT_WAKE_ENABLED=0` (or unset the URL) and restart `phon
 - Funnel, extra bind addresses, or putting 11042 on Tailscale Serve.
 - Changing `PHONEPI_WAKE_HOOK_*`.
 - Reading message bodies in PhonePi logs.
+- An env flag that overrides the phone group-inbound switch.
 
 ## Open questions
 
-1. **Grok panel auth.** Public Grok Bot docs show Bearer on the webhook. The owner also described HMAC in a configurable header. Confirm whether the Phone & Texts routine should require the HMAC header, Bearer only, or both. Spec default: send both; require Bearer to start the run.
-2. **1:1 only?** Default fires on group inbound too. Say if groups should be dropped.
-3. **Uncertain timeouts.** Default is no retry (avoids duplicate runs). Acceptable, or should those ids be replayable from the dead letter with an explicit owner command?
-4. **Dell env.** Copy secrets to Dell now, or only when moving texting? Spec default: names can be copied, `ENABLED=0` until that node is owner.
-5. **Tap transport.** SSE on 11042 vs a Unix socket vs Go POSTing to a PhonePi loopback path. Spec default: SSE on 11042. Pick when this is built; it must stay loopback.
+Closed 2026-12-07 PT: (1) Bearer **and** HMAC required; matching HMAC with the shared key is enough; no extra bridge-origin proof. (2) Group inbound is a phone-app toggle, default off.
+
+1. **Uncertain timeouts.** Default is no retry (avoids duplicate runs). Acceptable, or should those ids be replayable from the dead letter with an explicit owner command?
+2. **Dell env.** Copy secrets to Dell now, or only when moving texting? Spec default: names can be copied, `ENABLED=0` until that node is owner.
+3. **Tap transport.** SSE on 11042 vs a Unix socket vs Go POSTing to a PhonePi loopback path. Spec default: SSE on 11042. Pick when this is built; it must stay loopback.
 
 ## References
 
