@@ -181,7 +181,7 @@ Only the machine that **owns texting** may fire. Everyone else stays silent, eve
 | --- | --- | --- |
 | HP, owner (default) | `phonepi-gmessages` running | May fire if enabled |
 | Dell / box, not owner | Bridge not started | Listener must not POST |
-| New owner after `phonepi-cluster texting-owner … --confirm` | Start bridge + pair on the phone | May fire only after owner record matches `PHONEPI_SERVER_ID` and the flag is on |
+| New owner after `phonepi-cluster texting-owner ... --confirm` | Start bridge + pair on the phone | May fire only after owner record matches `PHONEPI_SERVER_ID` and the flag is on |
 
 Checks, in order, on every event:
 
