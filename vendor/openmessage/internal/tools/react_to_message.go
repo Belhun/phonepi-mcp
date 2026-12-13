@@ -18,6 +18,8 @@ func reactToMessageTool() mcp.Tool {
 		mcp.WithString("message_id", mcp.Required(), mcp.Description("Message ID to react to")),
 		mcp.WithString("emoji", mcp.Required(), mcp.Description("Emoji character (e.g. 👍)")),
 		mcp.WithString("conversation_id", mcp.Description("Conversation ID (helps pick the correct SIM)")),
+		mcp.WithString("from_number", mcp.Description("Optional sender phone number or SIM slot.")),
+		mcp.WithBoolean("dry_run", mcp.Description("If true, report the selected sender number and do not send the reaction.")),
 		mcp.WithString("action", mcp.Description("add, remove, or switch (default add)")),
 		mcp.WithDestructiveHintAnnotation(false),
 	)
@@ -29,7 +31,17 @@ func reactToMessageHandler(a *app.App) server.ToolHandlerFunc {
 		messageID := strArg(args, "message_id")
 		emoji := strArg(args, "emoji")
 		conversationID := strArg(args, "conversation_id")
+		fromNumber := strArg(args, "from_number")
 		action := strArg(args, "action")
+		var dryRaw any
+		dryPresent := false
+		if args != nil {
+			dryRaw, dryPresent = args["dry_run"]
+		}
+		dryRun, dryErr := ParseDryRun(dryRaw, dryPresent)
+		if dryErr != nil {
+			return errorResult("NOT DELIVERED: invalid dry_run. The reaction was not sent."), nil
+		}
 
 		if messageID == "" {
 			return errorResult("message_id is required"), nil
@@ -41,14 +53,26 @@ func reactToMessageHandler(a *app.App) server.ToolHandlerFunc {
 			return errorResult("not connected to Google Messages"), nil
 		}
 
-		var sim *gmproto.SIMPayload
+		var conv *gmproto.Conversation
 		if conversationID != "" {
-			if conv, err := a.Client.GM.GetConversation(conversationID); err == nil {
-				if sc := conv.GetSimCard(); sc != nil {
-					sim = sc.GetSIMData().GetSIMPayload()
-				}
+			loaded, err := a.Client.GM.GetConversation(conversationID)
+			if err != nil {
+				return errorResult(fmt.Sprintf("failed to load conversation %s: %v", conversationID, err)), nil
 			}
+			conv = loaded
 		}
+		choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{
+			PreferredNumber: fromNumber,
+			Messages:        OutgoingMessagesFromStore(a.Store, conversationID),
+		})
+		LogOutgoingSIM(a.Logger, conversationID, choice)
+		if dryRun {
+			return textResult("DRY RUN: reaction not sent.\n" + choice.Format()), nil
+		}
+		if msg := choice.RejectReaction(conversationID != "", fromNumber); msg != "" {
+			return errorResult(msg), nil
+		}
+		sim := choice.SIM
 
 		payload := buildReactionPayload(messageID, emoji, action, sim)
 		resp, err := a.Client.GM.SendReaction(payload)
@@ -58,7 +82,7 @@ func reactToMessageHandler(a *app.App) server.ToolHandlerFunc {
 		if !resp.GetSuccess() {
 			return errorResult("reaction was not accepted by Google Messages"), nil
 		}
-		return textResult(fmt.Sprintf("Reaction %s on message %s", emoji, messageID)), nil
+		return textResult(fmt.Sprintf("Reaction %s on message %s\n%s", emoji, messageID, choice.Format())), nil
 	}
 }
 

@@ -91,11 +91,20 @@ export const GM_TOOL_SCHEMAS = [
     inputSchema: {
       type: "object",
       properties: {
-        phone_number: { type: "string", description: "Recipient in E.164 form e.g. +17605868615" },
+        phone_number: { type: "string", description: "Recipient in E.164 form e.g. +15551230000" },
         message: { type: "string", description: "Message text" },
         conversation_id: {
           type: "string",
           description: "Optional thread ID from gm_list_conversations (recommended for dual-SIM)",
+        },
+        from_number: {
+          type: "string",
+          description:
+            "Optional sender phone number or SIM slot. When omitted, the conversation SIM is used, then PHONEPI_DEFAULT_SIM_NUMBER.",
+        },
+        dry_run: {
+          type: "boolean",
+          description: "If true, report the selected sender number and do not send.",
         },
       },
       required: ["phone_number", "message"],
@@ -161,6 +170,8 @@ export const GM_TOOL_SCHEMAS = [
         message_id: { type: "string" },
         emoji: { type: "string", description: "Emoji e.g. 👍" },
         conversation_id: { type: "string", description: "Optional, helps SIM selection" },
+        from_number: { type: "string", description: "Optional sender phone number or SIM slot" },
+        dry_run: { type: "boolean", description: "If true, report the selected sender and do not react" },
         action: { type: "string", enum: ["add", "remove", "switch"], description: "Default add" },
       },
       required: ["message_id", "emoji"],

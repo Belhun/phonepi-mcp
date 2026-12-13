@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 )
@@ -114,6 +115,39 @@ func (s *Store) GetMessageByID(messageID string) (*Message, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// MessagesBeforeIdentityChange returns the identity-change tombstone and from-me
+// messages before the earliest one. Newer incoming rows cannot hide the tombstone.
+func (s *Store) MessagesBeforeIdentityChange(conversationID, tombstoneStatus string) ([]*Message, error) {
+	var tombTS int64
+	err := s.db.QueryRow(`
+		SELECT timestamp_ms FROM messages
+		WHERE conversation_id = ? AND status = ?
+		ORDER BY timestamp_ms ASC
+		LIMIT 1
+	`, conversationID, tombstoneStatus).Scan(&tombTS)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`
+		SELECT message_id, conversation_id, sender_name, sender_number, body, timestamp_ms, status, is_from_me, media_id, mime_type, decryption_key, reactions, reply_to_id
+		FROM messages
+		WHERE conversation_id = ?
+		  AND (
+		    status = ?
+		    OR (is_from_me = 1 AND timestamp_ms < ?)
+		  )
+		ORDER BY timestamp_ms ASC
+	`, conversationID, tombstoneStatus, tombTS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanMessages(rows)
 }
 
 // DeleteTmpMessages removes locally-created tmp_ messages for a conversation.

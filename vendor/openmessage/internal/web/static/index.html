@@ -1572,7 +1572,25 @@ html, body {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    return r.json();
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = data && data.error ? data.error : `${r.status} ${r.statusText}`;
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function showSendError(msg) {
+    let el = document.getElementById('send-error');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'send-error';
+      el.style.cssText = 'color:#c44;font-size:12px;padding:0 16px 6px;';
+      const bar = document.getElementById('compose-bar');
+      if (bar) bar.parentElement.insertBefore(el, bar);
+    }
+    el.textContent = msg || '';
+    el.style.display = msg ? 'block' : 'none';
   }
 
   // ─── Render Conversations ───
@@ -1911,12 +1929,14 @@ html, body {
     if (!msgText) return;
     btn.disabled = true;
     try {
-      const resp = await postJSON('/api/drafts/send', {draft_id: draftId, body: msgText});
+      await postJSON('/api/drafts/send', {draft_id: draftId, body: msgText});
       banner.remove();
       lastDraftCount = 0;
+      showSendError('');
       loadMessages(activeConvoId);
     } catch (e) {
       btn.disabled = false;
+      showSendError(e.message || 'Failed to send draft');
       console.error('Failed to send draft:', e);
     }
   }
@@ -1937,15 +1957,16 @@ html, body {
     if ((!text && !hasMedia) || !activeConvoId) return;
 
     $composeInput.value = '';
-    $sendBtn.disabled = true;
     autoResize();
+    $sendBtn.disabled = true;
 
     // Optimistic UI: show message immediately before server round-trip
+    let optimisticEl = null;
     if (text && !hasMedia) {
-      const el = document.createElement('div');
-      el.className = 'msg sent';
-      el.innerHTML = `<div class="msg-body">${escapeHtml(text)}</div><div class="msg-time">${formatMessageTime(Date.now())} <span style="opacity:0.5">&#10003;</span></div>`;
-      $messagesArea.appendChild(el);
+      optimisticEl = document.createElement('div');
+      optimisticEl.className = 'msg sent';
+      optimisticEl.innerHTML = `<div class="msg-body">${escapeHtml(text)}</div><div class="msg-time">${formatMessageTime(Date.now())} <span style="opacity:0.5">&#10003;</span></div>`;
+      $messagesArea.appendChild(optimisticEl);
       $messagesArea.scrollTop = $messagesArea.scrollHeight;
     }
 
@@ -1956,7 +1977,15 @@ html, body {
         form.append('conversation_id', activeConvoId);
         form.append('file', pendingFile.file);
         const resp = await fetch('/api/send-media', { method: 'POST', body: form });
-        if (!resp.ok) throw new Error(await resp.text());
+        if (!resp.ok) {
+          const raw = await resp.text();
+          let msg = raw;
+          try {
+            const data = JSON.parse(raw);
+            if (data && data.error) msg = data.error;
+          } catch (_) { /* keep the raw body */ }
+          throw new Error(msg);
+        }
         clearAttachment();
       }
       if (text) {
@@ -1969,12 +1998,22 @@ html, body {
         }
         await postJSON('/api/send', payload);
       }
+      $composeInput.value = '';
+      autoResize();
+      showSendError('');
       clearReply();
       // Refresh to get the real message from server
       lastMsgCount = -1;
       await loadMessages(activeConvoId);
       await loadConversations();
     } catch (err) {
+      if (optimisticEl) optimisticEl.remove();
+      if (!$composeInput.value.trim() && text) {
+        $composeInput.value = text;
+      }
+      autoResize();
+      if (pendingFile) $sendBtn.disabled = false;
+      showSendError(err.message || 'Failed to send');
       console.error('Failed to send:', err);
     }
   }
@@ -1986,7 +2025,10 @@ html, body {
     $sendBtn.disabled = !$composeInput.value.trim();
   }
 
-  $composeInput.addEventListener('input', autoResize);
+  $composeInput.addEventListener('input', () => {
+    autoResize();
+    showSendError('');
+  });
   $composeInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();

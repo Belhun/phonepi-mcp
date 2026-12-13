@@ -17,9 +17,11 @@ import (
 func sendMessageTool() mcp.Tool {
 	return mcp.NewTool("send_message",
 		mcp.WithDescription("Send a text message (SMS/RCS) to a phone number. Returns delivery status from Google Messages; success means the bridge accepted the send, not merely that the RPC completed."),
-		mcp.WithString("phone_number", mcp.Required(), mcp.Description("Recipient phone number with country code (e.g., +17605868615)")),
+		mcp.WithString("phone_number", mcp.Required(), mcp.Description("Recipient phone number with country code (e.g., +15551230000)")),
 		mcp.WithString("message", mcp.Required(), mcp.Description("Message text to send")),
 		mcp.WithString("conversation_id", mcp.Description("Optional existing conversation ID (helps dual-SIM routing; from list_conversations)")),
+		mcp.WithString("from_number", mcp.Description("Optional sender phone number or SIM slot. Overrides conversation SIM selection.")),
+		mcp.WithBoolean("dry_run", mcp.Description("If true, report the selected sender number and do not send.")),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
 	)
@@ -31,6 +33,16 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 		phone := normalizePhoneNumber(strArg(args, "phone_number"))
 		message := strArg(args, "message")
 		conversationID := strArg(args, "conversation_id")
+		fromNumber := strArg(args, "from_number")
+		var dryRaw any
+		dryPresent := false
+		if args != nil {
+			dryRaw, dryPresent = args["dry_run"]
+		}
+		dryRun, dryErr := ParseDryRun(dryRaw, dryPresent)
+		if dryErr != nil {
+			return errorResult("NOT DELIVERED: invalid dry_run. The message was not sent."), nil
+		}
 
 		if phone == "" {
 			return errorResult("phone_number is required"), nil
@@ -72,7 +84,27 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 			}
 		}
 
-		participantID, sim := participantAndSIM(conv)
+		choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{
+			PreferredNumber: fromNumber,
+			Messages:        OutgoingMessagesFromStore(a.Store, conversationID),
+		})
+		LogOutgoingSIM(a.Logger, conversationID, choice)
+		if dryRun {
+			return textResult(fmt.Sprintf(
+				"DRY RUN: not sent.\n%s\nconversation_id: %s\nphone: %s",
+				choice.Format(), conversationID, phone,
+			)), nil
+		}
+		if msg := choice.RejectExplicitFromNumber(fromNumber); msg != "" {
+			return errorResult(msg), nil
+		}
+		if choice.Unresolved() {
+			return errorResult(fmt.Sprintf(
+				"NOT DELIVERED: could not choose an outgoing SIM (reason=%s). Set PHONEPI_DEFAULT_SIM_NUMBER or pass from_number. conversation_id=%s phone=%s.",
+				choice.Reason, conversationID, phone,
+			)), nil
+		}
+		participantID, sim := choice.ParticipantID, choice.SIM
 		payload := buildSendPayload(conversationID, message, participantID, sim)
 
 		resp, err := a.Client.GM.SendMessage(payload)
@@ -85,8 +117,8 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 		if status != gmproto.SendMessageResponse_SUCCESS {
 			hint := sendFailureHint(sim == nil)
 			return errorResult(fmt.Sprintf(
-				"NOT DELIVERED: Google Messages rejected the send (status=%s). conversation_id=%s phone=%s. %s",
-				statusName, conversationID, phone, hint,
+				"NOT DELIVERED: Google Messages rejected the send (status=%s). conversation_id=%s phone=%s. %s %s",
+				statusName, conversationID, phone, choice.Format(), hint,
 			)), nil
 		}
 
@@ -104,8 +136,8 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 		}
 
 		return textResult(fmt.Sprintf(
-			"DELIVERED: Google Messages accepted the send (status=%s).\nconversation_id: %s\nphone: %s\nmessage_id: %s\n\nThe message should appear in the thread on your phone shortly. If it does not, open http://localhost:11042 and check the conversation.",
-			statusName, conversationID, phone, payload.TmpID,
+			"DELIVERED: Google Messages accepted the send (status=%s).\nconversation_id: %s\nphone: %s\nmessage_id: %s\n%s\n\nThe message should appear in the thread on your phone shortly. If it does not, open http://localhost:11042 and check the conversation.",
+			statusName, conversationID, phone, payload.TmpID, choice.Format(),
 		)), nil
 	}
 }
