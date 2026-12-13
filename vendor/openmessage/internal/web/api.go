@@ -361,8 +361,8 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			writeDryRun(w, choice)
 			return
 		}
-		if req.ConversationID != "" && choice.Unresolved() {
-			httpError(w, fmt.Sprintf("could not choose an outgoing SIM (reason=%s)", choice.Reason), 409)
+		if msg := choice.RejectReaction(req.ConversationID != "", req.FromNumber); msg != "" {
+			httpError(w, msg, 409)
 			return
 		}
 

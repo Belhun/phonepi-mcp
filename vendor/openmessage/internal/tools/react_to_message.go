@@ -61,11 +61,8 @@ func reactToMessageHandler(a *app.App) server.ToolHandlerFunc {
 		if dryRun {
 			return textResult("DRY RUN: reaction not sent.\n" + choice.Format()), nil
 		}
-		if conversationID != "" && choice.Unresolved() {
-			return errorResult(fmt.Sprintf(
-				"could not choose an outgoing SIM (reason=%s). Set PHONEPI_DEFAULT_SIM_NUMBER or pass from_number.",
-				choice.Reason,
-			)), nil
+		if msg := choice.RejectReaction(conversationID != "", fromNumber); msg != "" {
+			return errorResult(msg), nil
 		}
 		sim := choice.SIM
 

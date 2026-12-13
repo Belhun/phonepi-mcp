@@ -31,8 +31,7 @@ const (
 	// SIMReasonNone means the conversation has no isMe participant.
 	SIMReasonNone = "none"
 
-	defaultSIMEnv      = "PHONEPI_DEFAULT_SIM_NUMBER"
-	simMessageLookback = 50
+	defaultSIMEnv = "PHONEPI_DEFAULT_SIM_NUMBER"
 )
 
 // identityChangedStatus matches the status string stored for a self-identity tombstone.
@@ -45,6 +44,22 @@ type OutgoingSIM struct {
 	Number        string
 	SIMNumber     int32
 	Reason        string
+}
+
+// RejectReaction reports why a reaction must not be sent.
+// Text sends can keep a participant id with no SIM payload. Reactions cannot.
+// A request with no conversation and no from_number keeps the old nil-SIM path.
+func (c OutgoingSIM) RejectReaction(hasConversation bool, fromNumber string) string {
+	if strings.TrimSpace(fromNumber) != "" && (!hasConversation || c.Unresolved() || c.SIM == nil) {
+		return fmt.Sprintf("from_number was not applied (reason=%s). Pass conversation_id for a thread whose SIM payload matches that sender.", c.Reason)
+	}
+	if hasConversation && c.Unresolved() {
+		return fmt.Sprintf("could not choose an outgoing SIM (reason=%s). Set PHONEPI_DEFAULT_SIM_NUMBER or pass from_number.", c.Reason)
+	}
+	if hasConversation && c.SIM == nil && c.Reason != SIMReasonSingle && c.Reason != SIMReasonNone {
+		return fmt.Sprintf("reaction has no SIM payload for the selected sender (reason=%s)", c.Reason)
+	}
+	return ""
 }
 
 // Unresolved reports that no self identity was chosen.
@@ -101,6 +116,9 @@ func SelectOutgoingSIM(conv *gmproto.Conversation, opt OutgoingSIMOptions) Outgo
 		opt.DefaultNumber = strings.TrimSpace(os.Getenv(defaultSIMEnv))
 	}
 	if conv == nil {
+		if strings.TrimSpace(opt.PreferredNumber) != "" {
+			return OutgoingSIM{Reason: SIMReasonExplicitMiss}
+		}
 		return OutgoingSIM{Reason: SIMReasonNone}
 	}
 	selves := selfParticipants(conv)
@@ -157,13 +175,13 @@ func LogOutgoingSIM(logger zerolog.Logger, conversationID string, choice Outgoin
 		Msg("selected outgoing SIM")
 }
 
-// OutgoingMessagesFromStore loads recent messages so SIM selection can ignore
-// an ACTIVE_SELF_IDENTITY_CHANGED tombstone from an earlier bad send.
+// OutgoingMessagesFromStore loads the identity-change tombstone and the from-me
+// messages before it. Newer incoming rows cannot push that tombstone out of view.
 func OutgoingMessagesFromStore(store *db.Store, conversationID string) []OutgoingSIMMessage {
 	if store == nil || conversationID == "" {
 		return nil
 	}
-	msgs, err := store.GetMessagesByConversation(conversationID, simMessageLookback)
+	msgs, err := store.MessagesBeforeIdentityChange(conversationID, identityChangedStatus)
 	if err != nil || len(msgs) == 0 {
 		return nil
 	}
@@ -284,7 +302,7 @@ func payloadFor(chosen *gmproto.Participant, conv *gmproto.Conversation, selves 
 		return nil
 	}
 	owner := simCardOwner(conv, selves)
-	if owner == nil || sameParticipant(owner, chosen) {
+	if sameParticipant(owner, chosen) || (owner == nil && len(selves) == 1) {
 		return convSim
 	}
 	return nil
@@ -444,6 +462,9 @@ func phoneDigits(phone string) string {
 
 func phoneKey(phone string) string {
 	digits := phoneDigits(phone)
+	if strings.HasPrefix(digits, "00") && len(digits) > 4 {
+		digits = digits[2:]
+	}
 	if len(digits) == 10 {
 		return "1" + digits
 	}

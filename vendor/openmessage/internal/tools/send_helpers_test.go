@@ -1,9 +1,12 @@
 package tools
 
 import (
+	"fmt"
 	"testing"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
+
+	"github.com/maxghenis/openmessage/internal/db"
 )
 
 func TestSelectOutgoingSIM_ConversationSIMBeatsFirstIsMeAndDefaultEnv(t *testing.T) {
@@ -75,6 +78,126 @@ func TestSelectOutgoingSIM_ExplicitMissDoesNotFallThrough(t *testing.T) {
 	choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{PreferredNumber: "+15559990000"})
 	if choice.Reason != SIMReasonExplicitMiss || !choice.Unresolved() || choice.ParticipantID != "" || choice.SIM != nil {
 		t.Fatalf("explicit miss must not choose another SIM: %+v", choice)
+	}
+}
+
+func TestSelectOutgoingSIM_NilConvWithPreferenceIsMiss(t *testing.T) {
+	t.Setenv("PHONEPI_DEFAULT_SIM_NUMBER", "")
+	choice := SelectOutgoingSIM(nil, OutgoingSIMOptions{PreferredNumber: "2"})
+	if choice.Reason != SIMReasonExplicitMiss || !choice.Unresolved() {
+		t.Fatalf("got %+v", choice)
+	}
+	errText := choice.RejectReaction(false, "2")
+	if errText == "" {
+		t.Fatal("reaction must not send when from_number has no conversation")
+	}
+}
+
+func TestSelectOutgoingSIM_UnownedCardNotAttachedWhenMultipleSelves(t *testing.T) {
+	t.Setenv("PHONEPI_DEFAULT_SIM_NUMBER", "")
+	personal := selfParticipant("part-me", "+15551230002", 0)
+	conv := &gmproto.Conversation{
+		Participants: []*gmproto.Participant{
+			selfParticipant("part-biz", "+15551230001", 0),
+			personal,
+		},
+		SimCard: simCard("", "", "", 9, false),
+	}
+	choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{PreferredNumber: "+15551230002"})
+	if choice.Reason != SIMReasonExplicit || choice.ParticipantID != "part-me" || choice.SIM != nil {
+		t.Fatalf("unowned card must not ride along: %+v", choice)
+	}
+	if msg := choice.RejectReaction(true, "+15551230002"); msg == "" {
+		t.Fatal("reaction must refuse a selected sender with no SIM payload")
+	}
+}
+
+func TestSelectOutgoingSIM_SingleSelfUsesUnownedCardPayload(t *testing.T) {
+	t.Setenv("PHONEPI_DEFAULT_SIM_NUMBER", "")
+	conv := &gmproto.Conversation{
+		Participants: []*gmproto.Participant{
+			selfParticipant("part-me", "+15551230002", 0),
+		},
+		SimCard: simCard("", "", "", 2, false),
+	}
+	choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{})
+	if choice.Reason != SIMReasonSingle || choice.SIM == nil || choice.SIMNumber != 2 {
+		t.Fatalf("single self should keep the card payload: %+v", choice)
+	}
+	if msg := choice.RejectReaction(true, ""); msg != "" {
+		t.Fatalf("single-self reaction should be allowed, got %q", msg)
+	}
+}
+
+func TestPhonesMatchInternational00Prefix(t *testing.T) {
+	if !phonesMatch("0015551230002", "+15551230002") {
+		t.Fatal("00 prefix did not match E.164")
+	}
+	if phonesMatch("0015551230002", "+15551230001") {
+		t.Fatal("00 prefix matched a different number")
+	}
+	t.Setenv("PHONEPI_DEFAULT_SIM_NUMBER", "")
+	conv := &gmproto.Conversation{
+		Participants: []*gmproto.Participant{
+			selfParticipant("part-biz", "+15551230001", 1),
+			selfParticipant("part-me", "+15551230002", 2),
+		},
+	}
+	choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{PreferredNumber: "0015551230002"})
+	if choice.Reason != SIMReasonExplicit || choice.ParticipantID != "part-me" {
+		t.Fatalf("got %+v", choice)
+	}
+}
+
+func TestSelectOutgoingSIM_TombstoneSurvivesNewerIncomingMessages(t *testing.T) {
+	t.Setenv("PHONEPI_DEFAULT_SIM_NUMBER", "")
+	store, err := db.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	status := gmproto.MessageStatusType_MESSAGE_STATUS_TOMBSTONE_ACTIVE_SELF_IDENTITY_CHANGED.String()
+	mustStore(t, store, &db.Message{MessageID: "good", ConversationID: "conv-1", SenderNumber: "+15551230002", TimestampMS: 100, Status: "OUTGOING_COMPLETE", IsFromMe: true})
+	mustStore(t, store, &db.Message{MessageID: "bad", ConversationID: "conv-1", SenderNumber: "+15551230001", TimestampMS: 200, Status: "OUTGOING_COMPLETE", IsFromMe: true})
+	mustStore(t, store, &db.Message{MessageID: "tomb", ConversationID: "conv-1", SenderNumber: "+15551230001", TimestampMS: 300, Status: status, IsFromMe: true})
+	for i := 0; i < 60; i++ {
+		mustStore(t, store, &db.Message{
+			MessageID:      fmt.Sprintf("in-%d", i),
+			ConversationID: "conv-1",
+			SenderNumber:   "+15558675309",
+			TimestampMS:    int64(1000 + i),
+			Status:         "INCOMING_COMPLETE",
+			IsFromMe:       false,
+		})
+	}
+
+	conv := &gmproto.Conversation{
+		ConversationID:    "conv-1",
+		DefaultOutgoingID: "part-biz",
+		Participants: []*gmproto.Participant{
+			selfParticipant("part-biz", "+15551230001", 1),
+			selfParticipant("part-me", "+15551230002", 2),
+		},
+		SimCard: simCard("part-biz", "+15551230001", "", 1, false),
+		LatestMessage: &gmproto.LatestMessage{
+			LatestMessageStatus: &gmproto.LatestMessageStatus{
+				Status: gmproto.MessageStatusType_INCOMING_COMPLETE,
+			},
+		},
+	}
+	choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{
+		Messages: OutgoingMessagesFromStore(store, "conv-1"),
+	})
+	if choice.Reason != SIMReasonConv || choice.ParticipantID != "part-me" || choice.SIMNumber != 2 {
+		t.Fatalf("newer incoming messages hid the tombstone: %+v", choice)
+	}
+}
+
+func mustStore(t *testing.T, store *db.Store, m *db.Message) {
+	t.Helper()
+	if err := store.UpsertMessage(m); err != nil {
+		t.Fatal(err)
 	}
 }
 
