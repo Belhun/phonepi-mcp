@@ -39,6 +39,7 @@ const FORBIDDEN = [
   "share_snippet",
   "send_message",
   "send_notification",
+  "watch_vibrate",
   "get_message_response",
   "gm_send_message",
   "gm_get_messages",

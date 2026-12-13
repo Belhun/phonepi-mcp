@@ -144,6 +144,7 @@ curl -s -X POST http://127.0.0.1:11043/api/command \
 | `request_send_text` | `recipient`, `message` (max 1000). Optional `mode`: `as_alex` (default) or `attributed` | 5/min and 30/day for `as_alex`; 5/min and 20/day for `attributed` | Does not send by itself. See section 3d. |
 | `get_send_status` | `id` from the request | 60 | `pending`, `sent`, `cancelled`, `expired`, `failed`, `needs_clarification`, or `rejected`. |
 | `send_notification` | `title`, `body`. Optional `requestId`, `actions` (up to 3 labels), `priority` (`default`/`high`/`urgent`, default `high`) | 20 | Posts an actionable PhonePi notification that mirrors to the watch. Reply is always included. Same `requestId` is idempotent. Poll `get_notification_replies`. See section 3e. |
+| `watch_vibrate` | Optional `title` (default `Grok Bot`), `body`, `label`, `pattern` (`double_pulse`/`short`/`long`), `intensity` (`low`/`medium`/`high`) | 10 | Silent Pixel Watch buzz plus a silent on-watch card. No sound. `body` wins over `label`. See section 3f. |
 
 Saved places live on the phone. Confirm names with `phone_list_locations`. Do not hard-code a street address.
 
@@ -446,6 +447,19 @@ curl -s -X POST http://127.0.0.1:11043/api/tool \
 
 When `PHONEPI_WAKE_HOOK_URL` is set, the box POSTs `{event, id, ts}` immediately (no message text) so you do not wait for a 10-minute poll. Then read the matching tool. HTTPS is required except loopback (`127.0.0.0/8`) and the tailnet (`100.64.0.0/10`, `*.ts.net`). URLs with userinfo, link-local, and metadata IPs are rejected. Never print that URL or `PHONEPI_WAKE_HOOK_SECRET`. `GET /api/health` has `wakeHookEnabled` and `hookFailed`.
 
+## 3f. Goal → action: silent buzz on the Pixel Watch
+
+`watch_vibrate` (`POST /api/command`, token, 10/min). The Pixel Watch 5 vibrates and shows a silent card. No sound. The phone does not ring. Title defaults to `Grok Bot`. If you omit `body` and `label`, the card says `Hey, look at your watch`.
+
+```bash
+TOKEN=$(sed -n 's/^\(export \)\{0,1\}PHONEPI_WS_TOKEN=//p' /home/box/.phonepi/env)
+curl -sS -X POST http://127.0.0.1:11043/api/command \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"command":"watch_vibrate","arguments":{"title":"Grok Bot","body":"Hey, look at your watch","pattern":"double_pulse","intensity":"medium"}}'
+```
+
+Do not echo `$TOKEN`. Hit the loopback port of the server the phone is connected to (HP `11043`, box `11045`). HTTP 200 still needs `"status":"success"` inside `text`. `"status":"error"` means the phone is up but no watch is connected, or PhoneWatch is not installed. Full steps: [phonewatch.md](phonewatch.md).
+
 ## 4. Phone-side permissions that matter
 - **Display over other apps**: required for Maps to open from the background.
 - Notifications + **full-screen intents** (Android 14+): needed for the fallback.
@@ -462,7 +476,7 @@ When `PHONEPI_WAKE_HOOK_URL` is set, the box POSTs `{event, id, ts}` immediately
 - **Usage access** (`PACKAGE_USAGE_STATS`): for `get_screen_time`. Settings → Usage access. The in-app switch is on by default; this grant is still required.
 
 ## 5. What PhonePi can and cannot do (as of companion 0.3.6)
-Can (via HTTP): navigation to anything Maps can search, saved places, volumes (read/set/max all), battery, contacts (read/search), recent calls, allowlisted notifications, snippets, recent photo metadata (`get_recent_photos`), one recompressed photo at a time (`get_photo`, shared token), `list_alarms`, Clock `set_alarm` / `set_timer` / `dismiss_alarm` / `dismiss_timer` (those four need the shared token), `request_send_text` / `get_send_status` (token, phone confirm, switches off by default), location history (`get_location_history`, `search_places`, **read token**), presence (`get_presence`, **read token**), screen time (`get_screen_time`, **read token**), sleep and health (`get_health_summary`, **read token**), and the notification log (`get_notification_log`) from the box copy even when the phone is offline, `send_notification` (token; watch-actionable buttons + Reply), `get_notification_replies` and `get_inbound_prompts` (**read token**, box copy, work offline).
+Can (via HTTP): navigation to anything Maps can search, saved places, volumes (read/set/max all), battery, contacts (read/search), recent calls, allowlisted notifications, snippets, recent photo metadata (`get_recent_photos`), one recompressed photo at a time (`get_photo`, shared token), `list_alarms`, Clock `set_alarm` / `set_timer` / `dismiss_alarm` / `dismiss_timer` (those four need the shared token), `request_send_text` / `get_send_status` (token, phone confirm, switches off by default), location history (`get_location_history`, `search_places`, **read token**), presence (`get_presence`, **read token**), screen time (`get_screen_time`, **read token**), sleep and health (`get_health_summary`, **read token**), and the notification log (`get_notification_log`) from the box copy even when the phone is offline, `send_notification` (token; watch-actionable buttons + Reply), `watch_vibrate` (token; silent Pixel Watch buzz and card, no sound), `get_notification_replies` and `get_inbound_prompts` (**read token**, box copy, work offline).
 On-phone only: "Max volumes at midnight" toggle, reconnect-on-boot, reconnect after update, **Stop all sharing** (and one-tap resume), **PhonePi quiet 1 hour**, resume of paused location/presence/usage/health, the Location history switch, pause, delete, and Timeline JSON import, the Presence switch (on by default), presence pause/clear, marking saved places as presence, work hours on the box config file, the Screen time switch / Usage access row / pause / delete, Sleep and health switch / Health Connect grant / pause / delete, and Ask assistant (tile, shortcut, Quick Tap).
 
 Exists on the phone but NOT reachable from HTTP `/api/tool` right now: `find_phone` (ring), `copy_to_clipboard`, `make_call`, contact edits, snippet writes. Don't promise these; `/api/tool` returns 403. `get_location` is MCP-only (read token, coords scoped). `send_notification` is a token command, not `/api/tool`.

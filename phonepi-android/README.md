@@ -195,7 +195,7 @@ Companion **0.3.8** (versionCode 20). This does not change phone settings. Promp
 - **Quick Settings:** shade → edit tiles → add **Ask assistant**.
 - **Home shortcut:** long-press the PhonePi icon → drag **Ask assistant**.
 - **Pixel Quick Tap:** Settings → System → Gestures → Quick Tap → turn on Use Quick Tap → Open app → **Ask assistant** (the extra launcher entry). Some Pixels list it as PhonePi → Ask assistant.
-- Watch: sideload `:phonepi-wear` over wireless debugging. Ask assistant on the watch sends `watch_relay` prompts through the phone. `send_notification` cards still mirror; tap a button or use Reply.
+- Watch: sideload `:phonepi-wear` over wireless debugging. Ask assistant on the watch sends `watch_relay` prompts through the phone. `send_notification` cards still mirror; tap a button or use Reply. `watch_vibrate` is a silent buzz plus a silent card on the watch. See [docs/phonewatch.md](../docs/phonewatch.md).
 
 Speak or type, then Send. Bots read `get_inbound_prompts`. Bot-posted cards: `send_notification` / `get_notification_replies`. See [docs/assistant-notifications.md](../docs/assistant-notifications.md).
 

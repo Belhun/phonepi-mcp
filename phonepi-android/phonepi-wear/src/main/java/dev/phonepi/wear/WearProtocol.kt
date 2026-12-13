@@ -20,6 +20,8 @@ object WearPaths {
     const val NEXT_ALARM = "/phonepi/next-alarm"
     const val ACK = "/phonepi/ack"
     const val STATE = "/phonepi/state"
+    /** Phone → watch silent buzz. Separate from the /phonepi/ inbound paths. */
+    const val VIBRATE = "/phonewatch/vibrate"
     const val PHONE_CAPABILITY = "phonepi_phone"
     const val WEAR_CAPABILITY = "phonepi_wear"
 }

@@ -45,6 +45,7 @@ object PhoneCommands {
         PhoneCommandSpec("request_send_text", PhoneCommandSpec.Kind.ACTION, 10),
         PhoneCommandSpec("get_send_status", PhoneCommandSpec.Kind.READ, 60),
         PhoneCommandSpec("send_notification", PhoneCommandSpec.Kind.ACTION, 20),
+        PhoneCommandSpec("watch_vibrate", PhoneCommandSpec.Kind.ACTION, 10),
     )
 
     val byName: Map<String, PhoneCommandSpec> = ALL.associateBy { it.name }

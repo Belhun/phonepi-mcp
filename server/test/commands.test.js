@@ -106,6 +106,7 @@ test("command allowlist is the phone commands", () => {
       "send_notification",
       "set_alarm",
       "set_timer",
+      "watch_vibrate",
     ]
   );
   for (const name of PHONE_COMMAND_NAMES) {
@@ -125,6 +126,8 @@ test("command allowlist is the phone commands", () => {
   assert.equal(getPhoneCommand("clear_usage_history")?.maxPerMinute, 4);
   assert.equal(getPhoneCommand("set_alarm")?.maxPerMinute, 10);
   assert.equal(getPhoneCommand("set_timer")?.kind, "action");
+  assert.equal(getPhoneCommand("watch_vibrate")?.kind, "action");
+  assert.equal(getPhoneCommand("watch_vibrate")?.maxPerMinute, 10);
   assert.equal(isPhoneCommand("get_photo"), true);
   assert.equal(getPhoneCommand("get_photo")?.kind, "read");
   assert.equal(getPhoneCommand("get_photo")?.maxPerMinute, 12);

@@ -41,7 +41,7 @@ Docs index: [docs/README.md](docs/README.md). Combined phone/watch/server setup:
 
 ## Wear OS
 
-Watch APK: Gradle module `phonepi-android/phonepi-wear` (`applicationId` `dev.phonepi.companion`, same release key as the companion). The watch never holds the PhonePi token. Build and Linux Wi-Fi sideload: [phonepi-android/phonepi-wear/README.md](phonepi-android/phonepi-wear/README.md).
+Watch APK: Gradle module `phonepi-android/phonepi-wear` (`applicationId` `dev.phonepi.companion`, same release key as the companion). The watch never holds the PhonePi token. Build and Linux Wi-Fi sideload: [phonepi-android/phonepi-wear/README.md](phonepi-android/phonepi-wear/README.md). Silent Pixel Watch buzz: [docs/phonewatch.md](docs/phonewatch.md).
 
 ## In-app update
 

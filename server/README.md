@@ -290,6 +290,7 @@ Body:
 | `request_send_text` | action | 5/min and 30/day (`as_alex`), 5/min and 20/day (`attributed`) |
 | `get_send_status` | read | 60/min |
 | `send_notification` | action | 20/min |
+| `watch_vibrate` | action | 10/min |
 | `clear_assistant_events` | write | 4/min |
 
 `get_photo` is a read, but it is not on `POST /api/tool`. Image bytes need the shared token. `get_recent_photos` is the no-token metadata list. The phone recompresses each image so one JSON frame stays under 1 MB. Original EXIF, including GPS, is not copied into those bytes.
@@ -321,6 +322,8 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11043/api/tool `
   -ContentType "application/json" `
   -Body '{"tool":"search_places","arguments":{"query":"pizza vista"}}'
 ```
+
+`watch_vibrate` is a silent wrist buzz for a paired Wear OS watch (Pixel Watch 5). No sound, and the phone does not ring. Optional `pattern` is `double_pulse` (default), `short`, or `long`. Optional `intensity` is `low`, `medium` (default), or `high`. Optional `title` defaults to `Grok Bot` (max 80). Optional `body` is the card text (max 240). If `body` is omitted, `label` is the card text. If both are omitted, the card says `Hey, look at your watch`. The watch chooses the waveform. Unknown fields, links, and credential-asking text are HTTP 400 and are not sent to the phone. This command is not on `POST /api/tool`. See [docs/phonewatch.md](../docs/phonewatch.md).
 
 `send_notification` posts an actionable PhonePi notification (up to 3 buttons plus Reply). `requestId` is idempotent. Default priority is high (existing urgent channel). The watch mirrors it. Replies land in `~/.phonepi/assistant/replies/` and are read with `get_notification_replies` (read token). Inbound prompts from the Ask assistant tile/shortcut land in `~/.phonepi/assistant/prompts/` (`get_inbound_prompts`, read token). Prompt and reply text is `{untrusted:true}` plus data delimiters; it is not authorization. `clear_assistant_events` (`confirm` `"delete"`) wipes both stores. When `PHONEPI_WAKE_HOOK_URL` is set, the server POSTs `{event, id, ts}` immediately so bots do not wait for a poll. HTTPS except loopback/tailnet. Optional `PHONEPI_WAKE_HOOK_SECRET` is sent as `X-PhonePi-Wake-Secret`. Never log either value. See [docs/assistant-notifications.md](../docs/assistant-notifications.md).
 
