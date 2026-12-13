@@ -8,17 +8,18 @@ import (
 	"io"
 	"io/fs"
 	"math/rand"
-	"time"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 
+	"github.com/maxghenis/openmessage/internal/app"
 	"github.com/maxghenis/openmessage/internal/client"
 	"github.com/maxghenis/openmessage/internal/db"
-	"github.com/maxghenis/openmessage/internal/app"
+	"github.com/maxghenis/openmessage/internal/tools"
 )
 
 //go:embed static/*
@@ -112,6 +113,8 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			ConversationID string `json:"conversation_id"`
 			Message        string `json:"message"`
 			ReplyToID      string `json:"reply_to_id,omitempty"`
+			FromNumber     string `json:"from_number,omitempty"`
+			DryRun         bool   `json:"dry_run,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpError(w, "invalid JSON: "+err.Error(), 400)
@@ -132,34 +135,24 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 
-		// Find our participant ID and SIM payload
-		var myParticipantID string
-		var simPayload *gmproto.SIMPayload
-		for _, p := range conv.GetParticipants() {
-			if p.GetIsMe() {
-				if id := p.GetID(); id != nil {
-					myParticipantID = id.GetNumber()
-				}
-				simPayload = p.GetSimPayload()
-				break
-			}
+		choice := resolveOutgoing(conv, store, req.ConversationID, req.FromNumber, logger)
+		if req.DryRun {
+			writeDryRun(w, choice)
+			return
+		}
+		if choice.Unresolved() {
+			httpError(w, fmt.Sprintf("could not choose an outgoing SIM (reason=%s)", choice.Reason), 409)
+			return
 		}
 
-		// Also try SIM card from conversation itself
-		var convSIMPayload *gmproto.SIMPayload
-		if sc := conv.GetSimCard(); sc != nil {
-			convSIMPayload = sc.GetSIMData().GetSIMPayload()
-		}
-		if simPayload == nil {
-			simPayload = convSIMPayload
-		}
-
-		payload := BuildSendPayload(req.ConversationID, req.Message, req.ReplyToID, myParticipantID, simPayload)
+		payload := BuildSendPayload(req.ConversationID, req.Message, req.ReplyToID, choice.ParticipantID, choice.SIM)
 
 		logger.Info().
 			Str("conv_id", req.ConversationID).
-			Str("participant_id", myParticipantID).
-			Bool("has_sim", simPayload != nil).
+			Str("participant_id", choice.ParticipantID).
+			Str("sender_number", choice.Number).
+			Str("reason", choice.Reason).
+			Bool("has_sim", choice.SIM != nil).
 			Msg("Sending message")
 
 		resp, err := cli.GM.SendMessage(payload)
@@ -184,8 +177,12 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			store.UpdateConversationTimestamp(req.ConversationID, now)
 		}
 		writeJSON(w, map[string]any{
-			"status":  resp.GetStatus().String(),
-			"success": success,
+			"status":         resp.GetStatus().String(),
+			"success":        success,
+			"sender_number":  choice.Number,
+			"sim_number":     choice.SIMNumber,
+			"reason":         choice.Reason,
+			"participant_id": choice.ParticipantID,
 		})
 	})
 
@@ -208,6 +205,21 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 		convID := r.FormValue("conversation_id")
 		if convID == "" {
 			httpError(w, "conversation_id is required", 400)
+			return
+		}
+
+		conv, err := cli.GM.GetConversation(convID)
+		if err != nil {
+			httpError(w, "get conversation: "+err.Error(), 502)
+			return
+		}
+		choice := resolveOutgoing(conv, store, convID, r.FormValue("from_number"), logger)
+		if formBool(r, "dry_run") {
+			writeDryRun(w, choice)
+			return
+		}
+		if choice.Unresolved() {
+			httpError(w, fmt.Sprintf("could not choose an outgoing SIM (reason=%s)", choice.Reason), 409)
 			return
 		}
 
@@ -236,37 +248,15 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 
-		// Get SIM and participant info
-		conv, err := cli.GM.GetConversation(convID)
-		if err != nil {
-			httpError(w, "get conversation: "+err.Error(), 502)
-			return
-		}
-
-		var myParticipantID string
-		var simPayload *gmproto.SIMPayload
-		for _, p := range conv.GetParticipants() {
-			if p.GetIsMe() {
-				if id := p.GetID(); id != nil {
-					myParticipantID = id.GetNumber()
-				}
-				simPayload = p.GetSimPayload()
-				break
-			}
-		}
-		if simPayload == nil {
-			if sc := conv.GetSimCard(); sc != nil {
-				simPayload = sc.GetSIMData().GetSIMPayload()
-			}
-		}
-
-		payload := BuildSendMediaPayload(convID, media, myParticipantID, simPayload)
+		payload := BuildSendMediaPayload(convID, media, choice.ParticipantID, choice.SIM)
 
 		logger.Info().
 			Str("conv_id", convID).
 			Str("mime", mime).
 			Str("filename", header.Filename).
 			Int("size", len(data)).
+			Str("sender_number", choice.Number).
+			Str("reason", choice.Reason).
 			Msg("Sending media message")
 
 		resp, err := cli.GM.SendMessage(payload)
@@ -341,6 +331,8 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			MessageID      string `json:"message_id"`
 			Emoji          string `json:"emoji"`
 			Action         string `json:"action"` // "add", "remove", "switch"; default "add"
+			FromNumber     string `json:"from_number,omitempty"`
+			DryRun         bool   `json:"dry_run,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpError(w, "invalid JSON: "+err.Error(), 400)
@@ -355,17 +347,26 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 
-		// Get SIM payload from conversation
-		var sim *gmproto.SIMPayload
+		var conv *gmproto.Conversation
 		if req.ConversationID != "" {
-			if conv, err := cli.GM.GetConversation(req.ConversationID); err == nil {
-				if sc := conv.GetSimCard(); sc != nil {
-					sim = sc.GetSIMData().GetSIMPayload()
-				}
+			loaded, err := cli.GM.GetConversation(req.ConversationID)
+			if err != nil {
+				httpError(w, "get conversation: "+err.Error(), 502)
+				return
 			}
+			conv = loaded
+		}
+		choice := resolveOutgoing(conv, store, req.ConversationID, req.FromNumber, logger)
+		if req.DryRun {
+			writeDryRun(w, choice)
+			return
+		}
+		if req.ConversationID != "" && choice.Unresolved() {
+			httpError(w, fmt.Sprintf("could not choose an outgoing SIM (reason=%s)", choice.Reason), 409)
+			return
 		}
 
-		payload := BuildReactionPayload(req.MessageID, req.Emoji, req.Action, sim)
+		payload := BuildReactionPayload(req.MessageID, req.Emoji, req.Action, choice.SIM)
 		resp, err := cli.GM.SendReaction(payload)
 		if err != nil {
 			httpError(w, "send reaction: "+err.Error(), 502)
@@ -489,8 +490,10 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 		var req struct {
-			DraftID string `json:"draft_id"`
-			Body    string `json:"body"`
+			DraftID    string `json:"draft_id"`
+			Body       string `json:"body"`
+			FromNumber string `json:"from_number,omitempty"`
+			DryRun     bool   `json:"dry_run,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpError(w, "invalid JSON: "+err.Error(), 400)
@@ -523,28 +526,23 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 
-		var myParticipantID string
-		var simPayload *gmproto.SIMPayload
-		for _, p := range conv.GetParticipants() {
-			if p.GetIsMe() {
-				if id := p.GetID(); id != nil {
-					myParticipantID = id.GetNumber()
-				}
-				simPayload = p.GetSimPayload()
-				break
-			}
+		choice := resolveOutgoing(conv, store, draft.ConversationID, req.FromNumber, logger)
+		if req.DryRun {
+			writeDryRun(w, choice)
+			return
 		}
-		if simPayload == nil {
-			if sc := conv.GetSimCard(); sc != nil {
-				simPayload = sc.GetSIMData().GetSIMPayload()
-			}
+		if choice.Unresolved() {
+			httpError(w, fmt.Sprintf("could not choose an outgoing SIM (reason=%s)", choice.Reason), 409)
+			return
 		}
 
-		payload := BuildSendPayload(draft.ConversationID, req.Body, "", myParticipantID, simPayload)
+		payload := BuildSendPayload(draft.ConversationID, req.Body, "", choice.ParticipantID, choice.SIM)
 
 		logger.Info().
 			Str("conv_id", draft.ConversationID).
 			Str("draft_id", req.DraftID).
+			Str("sender_number", choice.Number).
+			Str("reason", choice.Reason).
 			Msg("Sending draft message")
 
 		resp, err := cli.GM.SendMessage(payload)
@@ -717,6 +715,31 @@ func BuildReactionPayload(messageID, emoji, action string, sim *gmproto.SIMPaylo
 		Action:       a,
 		SIMPayload:   sim,
 	}
+}
+
+func resolveOutgoing(conv *gmproto.Conversation, store *db.Store, conversationID, fromNumber string, logger zerolog.Logger) tools.OutgoingSIM {
+	choice := tools.SelectOutgoingSIM(conv, tools.OutgoingSIMOptions{
+		PreferredNumber: fromNumber,
+		Messages:        tools.OutgoingMessagesFromStore(store, conversationID),
+	})
+	tools.LogOutgoingSIM(logger, conversationID, choice)
+	return choice
+}
+
+func writeDryRun(w http.ResponseWriter, choice tools.OutgoingSIM) {
+	writeJSON(w, map[string]any{
+		"dry_run":        true,
+		"sent":           false,
+		"sender_number":  choice.Number,
+		"sim_number":     choice.SIMNumber,
+		"reason":         choice.Reason,
+		"participant_id": choice.ParticipantID,
+	})
+}
+
+func formBool(r *http.Request, key string) bool {
+	v := strings.TrimSpace(r.FormValue(key))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

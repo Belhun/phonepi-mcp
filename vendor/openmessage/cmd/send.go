@@ -8,6 +8,7 @@ import (
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 
 	"github.com/maxghenis/openmessage/internal/app"
+	"github.com/maxghenis/openmessage/internal/tools"
 )
 
 func RunSend(logger zerolog.Logger, conversationID, message string) error {
@@ -21,13 +22,19 @@ func RunSend(logger zerolog.Logger, conversationID, message string) error {
 		return fmt.Errorf("connect: %w", err)
 	}
 
-	// Look up conversation to get outgoing participant ID
-	conv, err := a.Store.GetConversation(conversationID)
+	conv, err := a.Client.GM.GetConversation(conversationID)
 	if err != nil {
 		return fmt.Errorf("get conversation: %w", err)
 	}
 	if conv == nil {
 		return fmt.Errorf("conversation %s not found", conversationID)
+	}
+	choice := tools.SelectOutgoingSIM(conv, tools.OutgoingSIMOptions{
+		Messages: tools.OutgoingMessagesFromStore(a.Store, conversationID),
+	})
+	tools.LogOutgoingSIM(logger, conversationID, choice)
+	if choice.Unresolved() {
+		return fmt.Errorf("could not resolve outgoing SIM for %s (reason=%s)", conversationID, choice.Reason)
 	}
 
 	tmpID := uuid.NewString()
@@ -38,6 +45,7 @@ func RunSend(logger zerolog.Logger, conversationID, message string) error {
 			TmpID:          tmpID,
 			TmpID2:         tmpID,
 			ConversationID: conversationID,
+			ParticipantID:  choice.ParticipantID,
 			MessageInfo: []*gmproto.MessageInfo{
 				{
 					Data: &gmproto.MessageInfo_MessageContent{
@@ -48,6 +56,7 @@ func RunSend(logger zerolog.Logger, conversationID, message string) error {
 				},
 			},
 		},
+		SIMPayload: choice.SIM,
 	})
 	if err != nil {
 		return fmt.Errorf("send: %w", err)

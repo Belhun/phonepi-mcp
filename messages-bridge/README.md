@@ -96,6 +96,7 @@ You can still run `.\serve-gmessages.ps1` manually before pairing or for debuggi
 | `PHONEPI_GMESSAGES_DATA_DIR` | `%USERPROFILE%\.local\share\phonepi-gmessages` | SQLite DB + session |
 | `OPENMESSAGES_PORT` | `11042` | HTTP port |
 | `PHONEPI_GMESSAGES_URL` | `http://127.0.0.1:11042` | Set on Node MCP server |
+| `PHONEPI_DEFAULT_SIM_NUMBER` | (none) | Sender number used when a thread's SIM is ambiguous. `+1555...`, `555...`, and `(555)...` match. Set this on the machine that runs `phonepi-gmessages`. |
 
 ## Odysseus MCP setup
 

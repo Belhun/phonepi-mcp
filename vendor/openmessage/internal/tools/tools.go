@@ -25,6 +25,23 @@ func Register(s *server.MCPServer, a *app.App) {
 	s.AddTool(reactToMessageTool(), reactToMessageHandler(a))
 }
 
+func boolArg(args map[string]any, key string) bool {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return false
+	}
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		return strings.EqualFold(strings.TrimSpace(t), "true") || t == "1"
+	case float64:
+		return t != 0
+	default:
+		return false
+	}
+}
+
 func strArg(args map[string]any, key string) string {
 	if v, ok := args[key]; ok {
 		if s, ok := v.(string); ok {
