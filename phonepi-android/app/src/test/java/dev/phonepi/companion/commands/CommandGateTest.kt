@@ -33,6 +33,7 @@ class CommandGateTest {
                 "send_notification",
                 "set_alarm",
                 "set_timer",
+                "watch_vibrate",
             ),
             PhoneCommands.ALL.map { it.name }.toSet(),
         )
@@ -60,6 +61,9 @@ class CommandGateTest {
         assertEquals(PhoneCommandSpec.Kind.ACTION, PhoneCommands.byName.getValue("set_timer").kind)
         assertEquals(PhoneCommandSpec.Kind.ACTION, PhoneCommands.byName.getValue("send_notification").kind)
         assertEquals(20, PhoneCommands.byName.getValue("send_notification").maxPerMinute)
+        assertEquals(PhoneCommandSpec.Kind.ACTION, PhoneCommands.byName.getValue("watch_vibrate").kind)
+        assertEquals(10, PhoneCommands.byName.getValue("watch_vibrate").maxPerMinute)
+        assertFalse(PhoneCommands.isAllowlisted("vibrate_watch"))
         assertFalse(PhoneCommands.isAllowlisted("get_recent_photos"))
         var now = 10_000L
         val limiter = CommandRateLimiter(windowMs = 60_000L, now = { now })

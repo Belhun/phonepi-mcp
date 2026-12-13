@@ -2,7 +2,7 @@
 
 Standing log for this PR branch (`cursor/phone-navigate-locations-1ceb`). Update this file in the same change as every future PhonePi feature, bugfix, or device lesson. Do not merge this branch from this log. Never commit secrets (`PHONEPI_WS_TOKEN`, command tokens, hostnames with tokens in the URL, APK signing keystores, or personal MagicDNS names that are not already public in the repo).
 
-Current companion: **0.3.9** (versionCode **21**). Server **1.0.32**. Feature PRs used 0.3.8 / 20, 0.3.7 / 19, 0.3.6 / 18, 0.3.5 / 17, 0.3.4 / 16. 0.3.3 / 15 is the two-server failover release. Wear app stays **0.1.0** / 1.
+Current companion: **0.3.10** (versionCode **22**). Server **1.0.33**. Feature PRs used 0.3.9 / 21, 0.3.8 / 20, 0.3.7 / 19, 0.3.6 / 18, 0.3.5 / 17, 0.3.4 / 16. 0.3.3 / 15 is the two-server failover release. Wear app **0.1.1** / 2.
 
 Bot-facing skill: [BOT-SKILL.md](BOT-SKILL.md).
 
@@ -319,6 +319,10 @@ One companion APK with presence, screen time, Health Connect, watch-actionable n
 - Live `get_notifications` `title`/`text`/`appName` are `{untrusted, provenance, text}` objects. `gm_*` reads keep string bodies and add `untrusted` plus `provenance` beside them so Phone & Texts still parses sends and reads. `get_photo` and `gm_*` stay off the `PHONEPI_REQUIRE_READ_TOKEN_ALL` strict tier (known trade-off; texting would break).
 - Read tokens under 32 characters, or containing `placeholder` / `choose-a-long` / `changeme` / `example` / `secret-at-least`, are refused. Docs merge a poller bot into existing `read-bots.json` with `openssl rand -hex 32`.
 - Cloud-backup `<exclude>` entries use `path="."` on phone and wear. Assistant outbox scheduler map is synchronized; a retryable ack schedules one delayed retry. `clear_assistant_events` deletes `read-ids.json` and leftover `.next`/`.bak` swap dirs.
+
+### 0.3.10 (versionCode 22) — PhoneWatch silent buzz
+
+Server 1.0.33. Wear **0.1.1** / 2. Command `watch_vibrate` (`POST /api/command`, token, 10/min). The phone sends MessageClient `/phonewatch/vibrate` to nodes that advertise `phonepi_wear`. The watch plays a fixed `VibrationEffect` (double pulse, short, or long) and posts a local silent card. Title defaults to Grok Bot. No sound, no phone ring, no foreground service on the watch. Recent activity stores the pattern and node count, not the card text. Details: [phonewatch.md](phonewatch.md).
 
 ### 0.3.9 (versionCode 21) — incoming-text webhook
 

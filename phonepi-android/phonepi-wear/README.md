@@ -1,6 +1,6 @@
 # PhonePi Wear OS
 
-Watch APK for Alex's Galaxy Watch 7 and a future Pixel Watch (Wear OS 4/5). Module `:phonepi-wear`.
+Watch APK for Alex's Galaxy Watch 7 and Pixel Watch 5 (Wear OS 4/5). Module `:phonepi-wear`. Version **0.1.1** (versionCode **2**).
 
 Same `applicationId` as the phone companion (`dev.phonepi.companion`) and the same release key. That pairing is required for the Wear OS Data Layer. The watch never holds `PHONEPI_WS_TOKEN`, `TS_AUTHKEY`, the send-gateway token, or the bridge key. It talks only to the phone app (MessageClient / DataClient). The phone forwards prompts over the existing WebSocket and runs quiet locally.
 
@@ -8,6 +8,8 @@ This module does not embed the wear APK in the phone APK. Sideload it onto the w
 
 ## What is on the watch
 
+- A **PhoneWatch** launcher screen: phone connection, and **Test buzz** (on-watch only, no server call)
+- A silent `watch_vibrate` path, `/phonewatch/vibrate`: haptic plus a silent card, no sound
 - A tile with **Ask assistant**, **Next alarm**, **Quiet 1h**, **I'm OK**
 - An Ask assistant screen (voice or keyboard) that sends text to the phone
 - A complication that shows the next alarm from `AlarmManager.getNextAlarmClock()` plus the current presence place label from the phone (hidden when presence is off or paused)
@@ -49,7 +51,9 @@ adb devices
 adb install -r phonepi-wear/build/outputs/apk/release/phonepi-wear-release.apk
 ```
 
-5. Watch: add the PhonePi tile (tiles carousel → Add → PhonePi). Optional: add the **Next alarm** complication on a watch face.
+5. Watch: open **PhoneWatch**, allow notifications, tap **Test buzz**. You should feel a double pulse and see a silent Grok Bot card. Then add the PhonePi tile (tiles carousel → Add → PhonePi). Optional: add the **Next alarm** complication on a watch face.
+
+Pixel Watch 5 install, the `watch_vibrate` curl, and the error table: [docs/phonewatch.md](../../docs/phonewatch.md).
 
 Quiet 1h is in-app PhonePi quiet (confirm tap). It does not change system Do Not Disturb.
 

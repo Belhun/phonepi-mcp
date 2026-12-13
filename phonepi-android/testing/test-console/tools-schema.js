@@ -127,6 +127,18 @@ const TOOLS = [
     fields: [],
   },
   {
+    id: "watch_vibrate",
+    label: "Watch vibrate",
+    group: "Notifications",
+    description: "Silent Pixel Watch buzz and a silent on-watch card. No sound.",
+    fields: [
+      { key: "title", label: "Title", type: "text", default: "Grok Bot" },
+      { key: "body", label: "Body", type: "textarea", default: "Hey, look at your watch" },
+      { key: "pattern", label: "Pattern", type: "select", options: ["double_pulse", "short", "long"], default: "double_pulse" },
+      { key: "intensity", label: "Intensity", type: "select", options: ["low", "medium", "high"], default: "medium" },
+    ],
+  },
+  {
     id: "send_notification",
     label: "Send notification",
     group: "Notifications",

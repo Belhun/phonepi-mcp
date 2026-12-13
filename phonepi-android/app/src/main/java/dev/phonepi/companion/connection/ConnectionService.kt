@@ -59,6 +59,7 @@ import dev.phonepi.companion.tools.SearchContactsTool
 import dev.phonepi.companion.tools.SearchSnippetsTool
 import dev.phonepi.companion.tools.SendMessageTool
 import dev.phonepi.companion.tools.SendNotificationTool
+import dev.phonepi.companion.wear.watchVibrateTool
 // Legacy carrier SMS — use Google Messages gm_* tools on desktop instead
 // import dev.phonepi.companion.tools.ListSmsSubscriptionsTool
 // import dev.phonepi.companion.tools.SendSmsTool
@@ -114,6 +115,7 @@ class ConnectionService : Service() {
                 DismissTimerTool(ctx),
                 ListAlarmsTool(ctx),
                 SendNotificationTool(ctx),
+                watchVibrateTool(ctx),
                 FindPhoneTool(ctx),
                 StopAlarmTool(ctx),
                 GetLocationTool(ctx),

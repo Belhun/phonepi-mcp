@@ -20,6 +20,10 @@ import { validateLocationAdminArgs } from "./location-tools.js";
 import { validatePresenceAdminArgs } from "./presence-tools.js";
 import { validateUsageAdminArgs } from "./usage-tools.js";
 import { validateSendTextArgs } from "./send-text.js";
+import {
+  WATCH_BUZZ_PER_MINUTE,
+  validateWatchVibrateArgs,
+} from "./watch-buzz.js";
 
 export {
   ALARM_LABEL_MAX_LENGTH,
@@ -48,6 +52,9 @@ export function validatePhoneCommandArgs(
   }
   if (name === "clear_assistant_events") {
     return validateClearAssistantArgs(args);
+  }
+  if (name === "watch_vibrate") {
+    return validateWatchVibrateArgs(args);
   }
   return validateClockCommandArgs(name, args);
 }
@@ -587,6 +594,40 @@ export const PHONE_COMMANDS: readonly PhoneCommand[] = [
         },
       },
       required: ["title", "body"],
+    },
+  },
+  {
+    name: "watch_vibrate",
+    kind: "action",
+    phoneTool: "watch_vibrate",
+    maxPerMinute: WATCH_BUZZ_PER_MINUTE,
+    description:
+      "Silent vibration on the paired Wear OS watch (Pixel Watch 5). No sound and no phone ring. The watch posts a silent card. title defaults to Grok Bot (max 80). body is optional (max 240). If body is omitted, label is the card text, or the card says Hey, look at your watch. pattern is double_pulse (default), short, or long. intensity is low, medium (default), or high. The watch chooses the waveform. Callers cannot send raw timings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: {
+          type: "string",
+          description: "double_pulse (default), short, or long. Aliases: double, double-pulse.",
+        },
+        intensity: {
+          type: "string",
+          description: "low, medium (default), or high",
+        },
+        title: {
+          type: "string",
+          description: "Card title, max 80 characters. Default: Grok Bot",
+        },
+        body: {
+          type: "string",
+          description: "Card text, max 240 characters. Optional.",
+        },
+        label: {
+          type: "string",
+          description: "Used as the card text only when body is omitted. Max 240 characters.",
+        },
+      },
+      required: [],
     },
   },
   {

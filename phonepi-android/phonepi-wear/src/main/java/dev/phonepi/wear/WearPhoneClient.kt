@@ -17,6 +17,11 @@ data class WearSendResult(val ok: Boolean, val message: String)
 object WearPhoneClient {
     private const val TAG = "PhonePiWear"
 
+    suspend fun connectionLabel(context: Context): String {
+        val node = findPhone(context.applicationContext)
+        return if (node == null) "Phone not connected" else "Phone connected"
+    }
+
     suspend fun send(context: Context, path: String, payload: ByteArray): WearSendResult {
         val app = context.applicationContext
         val node = findPhone(app)

@@ -113,6 +113,11 @@ object ActivityLog {
             val isDup = dup?.booleanOrNull == true || dup?.contentOrNull == "true"
             if (isDup) "Notification $id already posted" else "Posted notification $id"
         }
+        "watch_vibrate" -> {
+            val pattern = data["pattern"]?.jsonPrimitive?.contentOrNull ?: "?"
+            val nodes = data["nodes"]?.jsonPrimitive?.contentOrNull ?: "?"
+            "Watch buzz $pattern nodes=$nodes"
+        }
         "find_phone" -> {
             val maps = data["mapsUrl"]?.jsonPrimitive?.contentOrNull
             val suffix = if (maps != null) " @ $maps" else ""
