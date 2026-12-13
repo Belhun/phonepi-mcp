@@ -110,11 +110,11 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 		var req struct {
-			ConversationID string `json:"conversation_id"`
-			Message        string `json:"message"`
-			ReplyToID      string `json:"reply_to_id,omitempty"`
-			FromNumber     string `json:"from_number,omitempty"`
-			DryRun         bool   `json:"dry_run,omitempty"`
+			ConversationID string       `json:"conversation_id"`
+			Message        string       `json:"message"`
+			ReplyToID      string       `json:"reply_to_id,omitempty"`
+			FromNumber     string       `json:"from_number,omitempty"`
+			DryRun         tools.DryRun `json:"dry_run,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpError(w, "invalid JSON: "+err.Error(), 400)
@@ -136,8 +136,12 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 		}
 
 		choice := resolveOutgoing(conv, store, req.ConversationID, req.FromNumber, logger)
-		if req.DryRun {
+		if req.DryRun.Value {
 			writeDryRun(w, choice)
+			return
+		}
+		if msg := choice.RejectExplicitFromNumber(req.FromNumber); msg != "" {
+			httpError(w, msg, 409)
 			return
 		}
 		if choice.Unresolved() {
@@ -207,6 +211,11 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			httpError(w, "conversation_id is required", 400)
 			return
 		}
+		dryRun, dryErr := formDryRun(r)
+		if dryErr != nil {
+			httpError(w, "invalid dry_run. The message was not sent.", 400)
+			return
+		}
 
 		conv, err := cli.GM.GetConversation(convID)
 		if err != nil {
@@ -214,8 +223,12 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 		choice := resolveOutgoing(conv, store, convID, r.FormValue("from_number"), logger)
-		if formBool(r, "dry_run") {
+		if dryRun {
 			writeDryRun(w, choice)
+			return
+		}
+		if msg := choice.RejectExplicitFromNumber(r.FormValue("from_number")); msg != "" {
+			httpError(w, msg, 409)
 			return
 		}
 		if choice.Unresolved() {
@@ -327,12 +340,12 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 		var req struct {
-			ConversationID string `json:"conversation_id"`
-			MessageID      string `json:"message_id"`
-			Emoji          string `json:"emoji"`
-			Action         string `json:"action"` // "add", "remove", "switch"; default "add"
-			FromNumber     string `json:"from_number,omitempty"`
-			DryRun         bool   `json:"dry_run,omitempty"`
+			ConversationID string       `json:"conversation_id"`
+			MessageID      string       `json:"message_id"`
+			Emoji          string       `json:"emoji"`
+			Action         string       `json:"action"` // "add", "remove", "switch"; default "add"
+			FromNumber     string       `json:"from_number,omitempty"`
+			DryRun         tools.DryRun `json:"dry_run,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpError(w, "invalid JSON: "+err.Error(), 400)
@@ -357,7 +370,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			conv = loaded
 		}
 		choice := resolveOutgoing(conv, store, req.ConversationID, req.FromNumber, logger)
-		if req.DryRun {
+		if req.DryRun.Value {
 			writeDryRun(w, choice)
 			return
 		}
@@ -490,10 +503,10 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 		var req struct {
-			DraftID    string `json:"draft_id"`
-			Body       string `json:"body"`
-			FromNumber string `json:"from_number,omitempty"`
-			DryRun     bool   `json:"dry_run,omitempty"`
+			DraftID    string       `json:"draft_id"`
+			Body       string       `json:"body"`
+			FromNumber string       `json:"from_number,omitempty"`
+			DryRun     tools.DryRun `json:"dry_run,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpError(w, "invalid JSON: "+err.Error(), 400)
@@ -527,8 +540,12 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 		}
 
 		choice := resolveOutgoing(conv, store, draft.ConversationID, req.FromNumber, logger)
-		if req.DryRun {
+		if req.DryRun.Value {
 			writeDryRun(w, choice)
+			return
+		}
+		if msg := choice.RejectExplicitFromNumber(req.FromNumber); msg != "" {
+			httpError(w, msg, 409)
 			return
 		}
 		if choice.Unresolved() {
@@ -737,9 +754,18 @@ func writeDryRun(w http.ResponseWriter, choice tools.OutgoingSIM) {
 	})
 }
 
-func formBool(r *http.Request, key string) bool {
-	v := strings.TrimSpace(r.FormValue(key))
-	return v == "1" || strings.EqualFold(v, "true")
+func formDryRun(r *http.Request) (bool, error) {
+	if r.MultipartForm == nil {
+		return false, nil
+	}
+	vals, ok := r.MultipartForm.Value["dry_run"]
+	if !ok || len(vals) == 0 {
+		return false, nil
+	}
+	if len(vals) != 1 {
+		return false, fmt.Errorf("invalid dry_run")
+	}
+	return tools.ParseDryRun(vals[0], true)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

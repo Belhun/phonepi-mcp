@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
@@ -198,6 +199,46 @@ func mustStore(t *testing.T, store *db.Store, m *db.Message) {
 	t.Helper()
 	if err := store.UpsertMessage(m); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExplicitFromNumberRefusesNilSIMOnSendPaths(t *testing.T) {
+	t.Setenv("PHONEPI_DEFAULT_SIM_NUMBER", "")
+	personal := selfParticipant("part-me", "+15551230002", 0)
+	conv := &gmproto.Conversation{
+		Participants: []*gmproto.Participant{
+			selfParticipant("part-biz", "+15551230001", 1),
+			personal,
+		},
+		SimCard: simCard("part-biz", "+15551230001", "", 1, false),
+	}
+	choice := SelectOutgoingSIM(conv, OutgoingSIMOptions{PreferredNumber: "+15551230002"})
+	if choice.Reason != SIMReasonExplicit || choice.SIM != nil {
+		t.Fatalf("setup: got %+v", choice)
+	}
+	for _, path := range []string{"text", "media", "draft"} {
+		t.Run(path, func(t *testing.T) {
+			msg := choice.RejectExplicitFromNumber("+15551230002")
+			if msg == "" || !strings.Contains(msg, "NOT DELIVERED") {
+				t.Fatalf("%s send would proceed without a SIM payload: %q", path, msg)
+			}
+		})
+	}
+}
+
+func TestExplicitFromNumberAllowsMatchingSIM(t *testing.T) {
+	choice := OutgoingSIM{
+		ParticipantID: "part-me",
+		SIM:           &gmproto.SIMPayload{SIMNumber: 2},
+		Number:        "+15551230002",
+		SIMNumber:     2,
+		Reason:        SIMReasonExplicit,
+	}
+	if msg := choice.RejectExplicitFromNumber("+15551230002"); msg != "" {
+		t.Fatalf("matching SIM should send, got %q", msg)
+	}
+	if msg := choice.RejectExplicitFromNumber(""); msg != "" {
+		t.Fatalf("empty from_number should not use the explicit guard, got %q", msg)
 	}
 }
 

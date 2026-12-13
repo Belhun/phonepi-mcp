@@ -33,7 +33,15 @@ func reactToMessageHandler(a *app.App) server.ToolHandlerFunc {
 		conversationID := strArg(args, "conversation_id")
 		fromNumber := strArg(args, "from_number")
 		action := strArg(args, "action")
-		dryRun := boolArg(args, "dry_run")
+		var dryRaw any
+		dryPresent := false
+		if args != nil {
+			dryRaw, dryPresent = args["dry_run"]
+		}
+		dryRun, dryErr := ParseDryRun(dryRaw, dryPresent)
+		if dryErr != nil {
+			return errorResult("NOT DELIVERED: invalid dry_run. The reaction was not sent."), nil
+		}
 
 		if messageID == "" {
 			return errorResult("message_id is required"), nil

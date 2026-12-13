@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -267,6 +269,98 @@ func TestSendMessageRequiresConversationID(t *testing.T) {
 	}
 }
 
+func TestSendInvalidDryRunDoesNotProceed(t *testing.T) {
+	ts := newTestServer(t)
+	bodies := []string{
+		`{"conversation_id":"c1","message":"hi","dry_run":["yes"]}`,
+		`{"conversation_id":"c1","message":"hi","dry_run":{"on":true}}`,
+		`{"conversation_id":"c1","message":"hi","dry_run":"maybe"}`,
+		`{"draft_id":"d1","body":"hi","dry_run":["on"]}`,
+	}
+	paths := []string{"/api/send", "/api/send", "/api/send", "/api/drafts/send"}
+	for i, body := range bodies {
+		resp, err := http.Post(ts.server.URL+paths[i], "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Fatalf("body %s: status %d, want 400", body, resp.StatusCode)
+		}
+	}
+}
+
+func TestSendYesDryRunIsNotARealSend(t *testing.T) {
+	ts := newTestServer(t)
+	body := `{"conversation_id":"c1","message":"hi","dry_run":"yes"}`
+	resp, err := http.Post(ts.server.URL+"/api/send", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 200 {
+		t.Fatal("dry_run yes must not report a successful send when disconnected")
+	}
+	if resp.StatusCode != 503 {
+		t.Fatalf("status %d, want 503 after accepting dry_run=yes", resp.StatusCode)
+	}
+}
+
+func TestFormDryRunTable(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   string
+		omit    bool
+		want    bool
+		wantErr bool
+	}{
+		{name: "omitted", omit: true, want: false},
+		{name: "empty", value: "", want: false},
+		{name: "true", value: "true", want: true},
+		{name: "false", value: "false", want: false},
+		{name: "yes", value: "yes", want: true},
+		{name: "on", value: "on", want: true},
+		{name: "1", value: "1", want: true},
+		{name: "0", value: "0", want: false},
+		{name: "maybe", value: "maybe", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w := multipart.NewWriter(&buf)
+			if err := w.WriteField("conversation_id", "c1"); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.omit {
+				if err := w.WriteField("dry_run", tc.value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/send-media", &buf)
+			req.Header.Set("Content-Type", w.FormDataContentType())
+			if err := req.ParseMultipartForm(1 << 20); err != nil {
+				t.Fatal(err)
+			}
+			got, err := formDryRun(req)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected invalid dry_run")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("formDryRun=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSendMessageValidation(t *testing.T) {
 	ts := newTestServer(t)
 
@@ -343,11 +437,11 @@ func TestGetMediaReturns503WhenNoClient(t *testing.T) {
 
 	// Message with media but no client to download
 	ts.store.UpsertMessage(&db.Message{
-		MessageID:     "m1",
+		MessageID:      "m1",
 		ConversationID: "c1",
-		MediaID:       "mid-123",
-		MimeType:      "image/jpeg",
-		DecryptionKey: "deadbeef",
+		MediaID:        "mid-123",
+		MimeType:       "image/jpeg",
+		DecryptionKey:  "deadbeef",
 	})
 
 	resp, err := http.Get(ts.server.URL + "/api/media/m1")

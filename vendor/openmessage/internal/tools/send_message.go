@@ -34,7 +34,15 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 		message := strArg(args, "message")
 		conversationID := strArg(args, "conversation_id")
 		fromNumber := strArg(args, "from_number")
-		dryRun := boolArg(args, "dry_run")
+		var dryRaw any
+		dryPresent := false
+		if args != nil {
+			dryRaw, dryPresent = args["dry_run"]
+		}
+		dryRun, dryErr := ParseDryRun(dryRaw, dryPresent)
+		if dryErr != nil {
+			return errorResult("NOT DELIVERED: invalid dry_run. The message was not sent."), nil
+		}
 
 		if phone == "" {
 			return errorResult("phone_number is required"), nil
@@ -86,6 +94,9 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 				"DRY RUN: not sent.\n%s\nconversation_id: %s\nphone: %s",
 				choice.Format(), conversationID, phone,
 			)), nil
+		}
+		if msg := choice.RejectExplicitFromNumber(fromNumber); msg != "" {
+			return errorResult(msg), nil
 		}
 		if choice.Unresolved() {
 			return errorResult(fmt.Sprintf(

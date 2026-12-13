@@ -1,4 +1,5 @@
 import { GM_MCP_TO_OPENMESSAGE } from "./tool-schemas.js";
+import { applyDryRun } from "./dry-run.js";
 
 export interface GmessagesToolResult {
   text: string;
@@ -36,12 +37,20 @@ export class GmessagesClient {
       throw new Error(`Unknown Google Messages tool: ${mcpToolName}`);
     }
 
+    let toolArgs: Record<string, unknown>;
+    try {
+      toolArgs = applyDryRun(openmessageTool, args);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { text: `NOT DELIVERED: ${msg}. The message was not sent.`, isError: true };
+    }
+
     let res: Response;
     try {
       res = await fetch(`${this.baseUrl}/api/tool`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tool: openmessageTool, arguments: args }),
+        body: JSON.stringify({ tool: openmessageTool, arguments: toolArgs }),
         signal: AbortSignal.timeout(120_000),
       });
     } catch (err) {
