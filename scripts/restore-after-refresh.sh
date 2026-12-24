@@ -24,6 +24,8 @@ OWNER_FILE="${PHONEPI_TEXTING_OWNER_FILE:-$PP/texting-owner}"
 REMOTE_OWNER="${PHONEPI_REMOTE_TEXTING_OWNER:-}"
 WATCHER_DIR="${PHONEPI_WATCHER_DIR:-}"
 HTTP_PORT="${PHONEPI_HTTP_PORT:-11041}"
+BRIDGE_PORT="${OPENMESSAGES_PORT:-11042}"
+GATEWAY_PORT="${PHONEPI_SEND_GATEWAY_PORT:-11044}"
 LOCK=/tmp/phonepi-restore.lock
 TSK="${TS_AUTHKEY:-}"; unset TS_AUTHKEY
 log() { echo "[restore $(date +%H:%M:%S)] $*"; }
@@ -81,7 +83,12 @@ if command -v tailscaled >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x tailscaled 
   sleep 2
 fi
 if [[ -S "$SOCK" ]]; then
-  sudo mkdir -p /var/run/tailscale && sudo ln -sfn "$SOCK" /var/run/tailscale/tailscaled.sock
+  sys_sock=/var/run/tailscale/tailscaled.sock
+  if [[ -S "$sys_sock" && ! -L "$sys_sock" ]]; then
+    log "keeping existing system Tailscale socket at $sys_sock"
+  else
+    sudo mkdir -p /var/run/tailscale && sudo ln -sfn "$SOCK" "$sys_sock"
+  fi
 fi
 
 if [[ -S "$SOCK" ]]; then
@@ -108,22 +115,21 @@ if [[ ! -f "$REPO/server/dist/index.js" ]]; then
   log "building server/dist"
   (exec 9>&-; cd "$REPO/server" && npm ci --silent && npm run build --silent) >/tmp/phonepi-build.log 2>&1 || log "build failed (see /tmp/phonepi-build.log)"
 fi
-if [[ -x "$REPO/scripts/phonepi-watchdog.sh" ]]; then
+if [[ -f "$REPO/server/dist/cli.js" ]]; then
   if ! curl -fsS -m 3 "http://127.0.0.1:${HTTP_PORT}/api/health" 2>/dev/null | grep -q '"ok":true'; then
-    if ! "$REPO/scripts/phonepi-watchdog.sh" status 2>/dev/null | grep -q "watchdog running"; then
-      rm -f "$PP/watchdog.pid" "$PP/server.pid"
-      "$REPO/scripts/phonepi-watchdog.sh" start >/dev/null 9>&- || true
-    fi
+    log "starting PhonePi MCP server"
+    (cd "$REPO/server" && node dist/cli.js start -b -p "$HTTP_PORT") >/dev/null 9>&- || log "PhonePi MCP server did not start"
+    for _ in $(seq 1 20); do curl -fsS -m 2 "http://127.0.0.1:${HTTP_PORT}/api/health" 2>/dev/null | grep -q '"ok":true' && break; sleep 1; done
   fi
 fi
 
 if remote_owns_texting; then
   log "gmessages bridge: not started (texting owner is $REMOTE_OWNER)"
-elif [[ -x "$GM_DIR/get-texts.py" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null; then
+elif [[ -f "$GM_DIR/get-texts.py" ]] && ! (exec 3<>/dev/tcp/127.0.0.1/${BRIDGE_PORT}) 2>/dev/null; then
   log "starting read-only gmessages bridge"
   (cd "$GM_DIR" && timeout 60 python3 ./get-texts.py -status </dev/null >/dev/null 2>&1 9>&-) || log "gmessages bridge did not start (re-pair needed?)"
 fi
-(exec 3<>/dev/tcp/127.0.0.1/11042) 2>/dev/null && log "gmessages bridge: listening" || log "gmessages bridge: down"
+(exec 3<>/dev/tcp/127.0.0.1/${BRIDGE_PORT}) 2>/dev/null && log "gmessages bridge: listening" || log "gmessages bridge: down"
 
 if [[ -x "$REPO/scripts/start-send-gateway.sh" ]]; then
   if remote_owns_texting; then
@@ -131,7 +137,7 @@ if [[ -x "$REPO/scripts/start-send-gateway.sh" ]]; then
   fi
   "$REPO/scripts/start-send-gateway.sh" start >/dev/null 2>&1 9>&- || log "send gateway did not start"
 fi
-(exec 3<>/dev/tcp/127.0.0.1/11044) 2>/dev/null && log "send gateway: listening" || log "send gateway: down"
+(exec 3<>/dev/tcp/127.0.0.1/${GATEWAY_PORT}) 2>/dev/null && log "send gateway: listening" || log "send gateway: down"
 
 if [[ -n "$WATCHER_DIR" && -x "$WATCHER_DIR/start-watcher.sh" ]]; then
   if remote_owns_texting; then

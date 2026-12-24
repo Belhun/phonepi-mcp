@@ -78,7 +78,7 @@ func New(logger zerolog.Logger) (*App, error) {
 func (a *App) LoadAndConnect() error {
 	sessionData, err := client.LoadSession(a.SessionPath)
 	if err != nil {
-		return fmt.Errorf("load session (run 'phonepi-gmessages pair' first): %w", err)
+		return fmt.Errorf("load session (run 'phonepi-gmessages pair-google' first): %w", err)
 	}
 
 	cli, err := client.NewFromSession(sessionData, a.Logger)

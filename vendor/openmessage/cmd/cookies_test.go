@@ -38,6 +38,17 @@ func TestParseGoogleCookiesFromWindowsCurl(t *testing.T) {
 	}
 }
 
+func TestParseGoogleCookiesFromSingleQuotedCurl(t *testing.T) {
+	raw := `curl 'https://messages.google.com/web/config' -H 'Cookie: SID=sidval; HSID=hsidval; SSID=ssidval; OSID=osidval; APISID=apisidval; SAPISID=sapisidval'`
+	got, err := ParseGoogleCookiesInput(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["SAPISID"] != "sapisidval" {
+		t.Fatalf("SAPISID=%q", got["SAPISID"])
+	}
+}
+
 func TestParseGoogleCookiesMissingRequired(t *testing.T) {
 	_, err := ParseGoogleCookiesInput(`{"SID":"only"}`)
 	if err == nil || !strings.Contains(err.Error(), "missing required cookies") {

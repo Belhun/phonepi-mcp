@@ -18,7 +18,7 @@ set -u
 UNIT="${PHONEPI_BRIDGE_UNIT:-phonepi-gmessages}"
 PORT="${OPENMESSAGES_PORT:-11042}"
 STATUS_URL="${PHONEPI_STATUS_URL:-http://127.0.0.1:${PORT}/api/status}"
-OWNER_FILE="${PHONEPI_TEXTING_OWNER_FILE:-$HOME/.phonepi/texting-owner}"
+OWNER_FILE="${PHONEPI_TEXTING_OWNER_FILE:-}"
 OWNER_WANT="${PHONEPI_WATCHDOG_OWNER:-}"
 STATE="${PHONEPI_WATCHDOG_STATE:-/run/phonepi-gmessages-watchdog.last}"
 MIN_UPTIME="${PHONEPI_WATCHDOG_MIN_UPTIME:-120}"
@@ -28,6 +28,13 @@ TAG="${PHONEPI_WATCHDOG_TAG:-phonepi-gmessages-watchdog}"
 log() { logger -t "$TAG" -- "$*" 2>/dev/null || echo "$TAG: $*"; }
 
 if [[ -n "$OWNER_WANT" ]]; then
+  if [[ -z "$OWNER_FILE" ]]; then
+    if [[ -z "${HOME:-}" ]]; then
+      log "skip: HOME and PHONEPI_TEXTING_OWNER_FILE are unset"
+      exit 0
+    fi
+    OWNER_FILE="$HOME/.phonepi/texting-owner"
+  fi
   owner=$(python3 -c 'import json,sys
 try:
     raw=open(sys.argv[1]).read().strip()
@@ -65,7 +72,7 @@ except Exception: print("unreachable")' 2>/dev/null || echo unreachable)
   elif [ "$connected" != "true" ]; then
     reason="/api/status connected != true"
   fi
-  if [ -z "$reason" ] && [ "$started" -gt 0 ]; then
+  if [ -z "$reason" ] && [ "$connected" != "true" ] && [ "$started" -gt 0 ]; then
     jrnl=$(journalctl -u "$UNIT" --since "@$started" --no-pager -o cat 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
     last_stop=$(printf '%s\n' "$jrnl" | grep -n 'Stopped reading data from server' | tail -1 | cut -d: -f1)
     last_rec=$(printf '%s\n' "$jrnl" | grep -n 'Listen recovered' | tail -1 | cut -d: -f1)

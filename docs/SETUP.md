@@ -12,16 +12,17 @@ Never commit `session.json`, cookies, tokens, `.env` files, HAR captures, or pri
 - A computer that will run the PhonePi MCP server and the Google Messages bridge
 - Go 1.26+ to build the bridge (`go.mod` pins 1.26)
 - Node.js 18+ for the MCP server
+- Node.js 22+ for the automated pairing helper (`pair-google-botguard.js` uses the global `WebSocket`)
 - Python 3, Firefox, Node, and Chrome/Chromium if you use the automated pairing wrapper
 - Tailscale on the phone and the computer (recommended)
 
-Default ports, all loopback unless you change them:
+Default ports:
 
-| Port | Service |
-|------|---------|
-| 11041 | PhonePi Android WebSocket |
-| 11042 | Google Messages bridge HTTP |
-| 11044 | Send gateway (optional) |
+| Port | Service | Bind |
+|------|---------|------|
+| 11041 | PhonePi Android WebSocket | `0.0.0.0` (restrict with Tailscale or a firewall) |
+| 11042 | Google Messages bridge HTTP | `127.0.0.1` |
+| 11044 | Send gateway (optional) | `127.0.0.1` |
 
 ## 2. Clone and build
 
@@ -100,8 +101,10 @@ On the phone, open Google Messages and tap the emoji shown in the terminal.
 3. Mint a BotGuard token if Google returns TachyonError 49 / HTTP 403:
 
 ```bash
-# cookies.json is the CDP cookie list the helper expects on stdin
-node scripts/pairing/pair-google-botguard.js < cookies-for-botguard.json
+# The helper reads {"cookies":[{"domain":".google.com","name":"SID","value":"...","path":"/","secure":true,"httpOnly":false}, ...]}
+# Redirect stdout to a private file. The token is printed to stdout.
+node scripts/pairing/pair-google-botguard.js < cookies-for-botguard.json > botguard-token.json
+chmod 600 botguard-token.json cookies-for-botguard.json
 ```
 
 4. Write an envelope and pair:
@@ -171,7 +174,17 @@ Override unit name, port, and owner file with `PHONEPI_BRIDGE_UNIT`, `OPENMESSAG
 
 ## 7. Optional send gateway and remote owner
 
-The send gateway listens on `127.0.0.1:11044`. Callers present `~/.phonepi/send-gateway.token` (32+ chars, mode 600).
+The send gateway listens on `127.0.0.1:11044`. Callers present `~/.phonepi/send-gateway.token` (32+ chars, mode 600). The bridge send key lives in `~/.phonepi/bridge-send.key` with the same rules. Create both before the first send:
+
+```bash
+mkdir -p ~/.phonepi
+umask 077
+python3 -c 'import secrets; print(secrets.token_hex(32))' > ~/.phonepi/send-gateway.token
+python3 -c 'import secrets; print(secrets.token_hex(32))' > ~/.phonepi/bridge-send.key
+chmod 600 ~/.phonepi/send-gateway.token ~/.phonepi/bridge-send.key
+```
+
+The gateway and the bridge must run as the same user so both can read `bridge-send.key`. `/health` only shows the process is up. Use an authenticated dry run to check send auth.
 
 ```bash
 ./scripts/start-send-gateway.sh start
@@ -184,6 +197,7 @@ If another machine owns texting, set these on the secondary host:
 export PHONEPI_REMOTE_TEXTING_OWNER=primary
 export PHONEPI_SSH_TARGET=user@messages-host
 export PHONEPI_SSH_KEY=$HOME/.ssh/id_ed25519
+export PHONEPI_REMOTE_GET_TEXTS=/absolute/path/to/scripts/get-texts.py
 echo primary > ~/.phonepi/texting-owner
 ```
 

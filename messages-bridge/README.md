@@ -103,8 +103,12 @@ The sidecar is started **detached** and is **left running** when MCP shuts down 
 
 ## Linux service and watchdog
 
+From the repo root, after installing the binary:
+
 ```bash
-sudo PHONEPI_SERVICE_USER="$USER" ./scripts/systemd/install-watchdog.sh
+sudo install -m 0755 ./messages-bridge/phonepi-gmessages /usr/local/bin/phonepi-gmessages
+sudo PHONEPI_SERVICE_USER="$USER" PHONEPI_BRIDGE_BIN=/usr/local/bin/phonepi-gmessages \
+  ./scripts/systemd/install-watchdog.sh
 ```
 
 See [docs/SETUP.md](../docs/SETUP.md).

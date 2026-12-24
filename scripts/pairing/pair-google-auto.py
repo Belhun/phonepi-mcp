@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -193,6 +194,34 @@ def start_socks():
     return False
 
 
+def stop_child(proc, timeout=15):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except Exception:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=timeout)
+        return
+    except Exception:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
 def stop_socks():
     global SOCKS_PROC
     p = SOCKS_PROC
@@ -315,44 +344,31 @@ def capture(profile):
     deadline = time.time() + CFG.signin_timeout_s
     cookies = {}
     records = []
-    while time.time() < deadline:
-        if not socks_alive():
-            status("ERROR: SSH SOCKS5 tunnel went down; stopping so sign-in never leaves via a different IP")
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-            return 5, {}, []
-        if proc.poll() is not None:
-            status("ERROR: sign-in window was closed before sign-in finished")
-            return 3, {}, []
-        if messages_osid_present(profile):
-            c, r = read_google_cookies_and_records(profile)
-            if all(str(c.get(n, "")).strip() for n in REQUIRED):
-                cookies, records = c, r
-                break
-        time.sleep(2)
-    if not cookies:
-        status("ERROR: timed out waiting for Google sign-in")
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-        return 4, {}, []
-    time.sleep(2)  # let Firefox flush final cookies
-    c2, r2 = read_google_cookies_and_records(profile)
-    if c2:
-        cookies, records = c2, r2
-    status("COOKIES_CAPTURED: %d cookies (values not shown)" % len(cookies))
     try:
-        proc.terminate()
-        proc.wait(timeout=15)
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    return 0, cookies, records
+        while time.time() < deadline:
+            if not socks_alive():
+                status("ERROR: SSH SOCKS5 tunnel went down; stopping so sign-in never leaves via a different IP")
+                return 5, {}, []
+            if proc.poll() is not None:
+                status("ERROR: sign-in window was closed before sign-in finished")
+                return 3, {}, []
+            if messages_osid_present(profile):
+                c, r = read_google_cookies_and_records(profile)
+                if all(str(c.get(n, "")).strip() for n in REQUIRED):
+                    cookies, records = c, r
+                    break
+            time.sleep(2)
+        if not cookies:
+            status("ERROR: timed out waiting for Google sign-in")
+            return 4, {}, []
+        time.sleep(2)  # let Firefox flush final cookies
+        c2, r2 = read_google_cookies_and_records(profile)
+        if c2:
+            cookies, records = c2, r2
+        status("COOKIES_CAPTURED: %d cookies (values not shown)" % len(cookies))
+        return 0, cookies, records
+    finally:
+        stop_child(proc)
 
 
 def mint_botguard(cookie_records):
@@ -369,9 +385,18 @@ def mint_botguard(cookie_records):
     cmd = [node, BOTGUARD_JS]
     if CFG.use_socks:
         cmd.extend(["--socks-port", str(CFG.socks_port)])
+    proc = None
     try:
-        res = subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=90)
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            stdout, stderr = proc.communicate(stdin_bytes, timeout=90)
+        except subprocess.TimeoutExpired:
+            stop_child(proc)
+            status("ERROR: BotGuard minting timed out")
+            return None
+        res = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     except Exception as e:
+        stop_child(proc)
         status("ERROR: BotGuard minting subprocess failed: " + safe(str(e)))
         return None
     finally:
@@ -423,6 +448,7 @@ def main(argv=None):
     botguard_token = None
     payload_bytes = b""
     paired = False
+    bridge_was_active = False
     try:
         if CFG.use_socks:
             status("START: opening SSH SOCKS5 tunnel, then Firefox Google sign-in window")
@@ -447,6 +473,10 @@ def main(argv=None):
             status("FAILED: could not mint BotGuard attestation token")
             return 1
 
+        bridge_was_active = False
+        if CFG.manage_unit:
+            st = remote("systemctl is-active " + shlex.quote(CFG.bridge_unit) + " || true")
+            bridge_was_active = st.stdout.decode().strip() == "active"
         maybe_unit("stop")
         cleanup_cookies()
         payload_bytes = json.dumps({
@@ -481,13 +511,23 @@ def main(argv=None):
                                      stderr=subprocess.STDOUT, text=True, bufsize=1)
             deadline = time.time() + CFG.emoji_timeout_s
             emoji_seen = False
+            sel = selectors.DefaultSelector()
+            sel.register(p.stdout, selectors.EVENT_READ)
             while True:
+                remaining = deadline - time.time()
+                if remaining <= 0 and not paired:
+                    stop_child(p)
+                    status("FAILED: timed out waiting for emoji confirmation")
+                    break
+                if not sel.select(timeout=max(0.2, remaining if remaining > 0 else 0.2)):
+                    continue
                 line = p.stdout.readline()
                 if not line:
                     break
                 s2 = safe(line)
                 if s2.startswith("EMOJI:"):
                     emoji_seen = True
+                    deadline = time.time() + CFG.emoji_timeout_s
                     status(s2)
                     status("WAITING_FOR_PHONE: tap that emoji in Google Messages on the phone")
                 elif re.search(r"Session saved", s2):
@@ -495,10 +535,7 @@ def main(argv=None):
                     status("SESSION_SAVED")
                 elif re.search(r"(?i)error|fail|expired|missing|tachyon_error|attestation|botguard", s2):
                     status("pair-google: " + s2[:240])
-                if time.time() > deadline and not paired:
-                    p.kill()
-                    status("FAILED: timed out waiting for emoji confirmation")
-                    break
+            sel.close()
             p.wait()
             if not paired:
                 chk = remote("test -s " + data_q + "/session.json && echo yes || echo no")
@@ -538,6 +575,8 @@ def main(argv=None):
         cleanup_cookies()
         shutil.rmtree(profile, ignore_errors=True)
         stop_socks()
+        if CFG.manage_unit and not paired and bridge_was_active:
+            maybe_unit("start")
 
 
 if __name__ == "__main__":

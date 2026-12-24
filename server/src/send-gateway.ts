@@ -145,6 +145,10 @@ export function remoteOwnsTexting(env: NodeJS.ProcessEnv = process.env): boolean
   return readTextingOwner(textingOwnerFile(env)).toLowerCase() === want.toLowerCase();
 }
 
+export function shellSingleQuote(value: string): string {
+  return "'" + value.replace(/'/g, `'\\''`) + "'";
+}
+
 export function remoteSshArgs(remote: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const target = env.PHONEPI_SSH_TARGET?.trim();
   if (!target) throw new Error("PHONEPI_SSH_TARGET is required to forward to the remote texting owner");
@@ -190,7 +194,7 @@ export function forwardToRemoteGateway(
     "except urllib.error.HTTPError as e:",
     "    sys.stdout.buffer.write(e.read())",
   ].join("\n");
-  const remote = "python3 -c " + JSON.stringify(script);
+  const remote = "python3 -c " + shellSingleQuote(script);
   return new Promise((resolve) => {
     let child;
     try {
@@ -533,8 +537,9 @@ export function attemptStampsFromLog(file: string): number[] {
   let text = "";
   try {
     text = fs.readFileSync(file, "utf8");
-  } catch {
-    return [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
   }
   const out: number[] = [];
   for (const line of text.split("\n")) {
@@ -576,7 +581,7 @@ export class SendGateway {
     return run;
   }
 
-  private log(partial: Partial<GatewayLogEntry> & { result: GatewayStatus }, message = ""): void {
+  private log(partial: Partial<GatewayLogEntry> & { result: GatewayStatus }, message = ""): boolean {
     try {
       appendGatewayLog(
         {
@@ -596,8 +601,9 @@ export class SendGateway {
         },
         this.paths.logFile
       );
+      return true;
     } catch {
-      /* logging must not crash the gateway */
+      return false;
     }
   }
 
@@ -653,18 +659,22 @@ export class SendGateway {
       return { ok: false, status: "rate_limited", error: `limit is ${GATEWAY_PER_MINUTE}/minute and ${GATEWAY_PER_DAY}/24h`, remaining: this.limiter.remaining() };
     }
 
+    if (!this.log({ ...base, ...where, attempted: true, result: "bridge_error", detail: "send reserved" }, text)) {
+      return { ok: false, status: "bridge_error", error: "could not persist send attempt", recipient };
+    }
+
     let res: { httpStatus: number; text: string; isError: boolean };
     try {
       res = await this.bridge.sendMessage({ conversation_id: recipient.conversation_id, phone_number: other.number, message: text });
     } catch (err) {
       const e = `bridge send failed: ${(err as Error).message}`;
-      this.log({ ...base, ...where, attempted: true, result: "bridge_error", detail: e }, text);
+      this.log({ ...base, ...where, attempted: false, result: "bridge_error", detail: e }, text);
       return { ok: false, status: "bridge_error", error: e, recipient };
     }
     const delivered = res.httpStatus === 200 && !res.isError && res.text.startsWith("DELIVERED");
     const status: GatewayStatus = delivered ? "delivered" : res.httpStatus === 403 ? "bridge_error" : "not_delivered";
     const detail = res.text.split("\n")[0].slice(0, 300);
-    this.log({ ...base, ...where, attempted: true, result: status, detail }, text);
+    this.log({ ...base, ...where, attempted: false, result: status, detail }, text);
     return {
       ok: delivered,
       status,
@@ -694,6 +704,11 @@ function httpJson(
         if (size <= 32 * 1024 * 1024) chunks.push(c);
       });
       res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("aborted", () => reject(new Error("bridge response aborted")));
+      res.on("error", reject);
+      res.on("close", () => {
+        if (!res.readableEnded) reject(new Error("bridge response closed before completion"));
+      });
     });
     req.setTimeout(timeoutMs, () => req.destroy(new Error("timeout")));
     req.on("error", reject);

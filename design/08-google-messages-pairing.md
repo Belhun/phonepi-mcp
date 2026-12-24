@@ -119,7 +119,7 @@ Then:
 ./phonepi-gmessages serve
 ```
 
-Or rely on **auto-start**: when the PhonePi Node MCP server boots and `session.json` exists, it spawns `phonepi-gmessages serve` if port 11042 is free (see `server/src/gmessages/sidecar.ts`). The sidecar stays running after MCP exits.
+Or rely on **auto-start**: when the PhonePi Node MCP server boots and `session.json` exists, it spawns `phonepi-gmessages serve` if port 11042 is free (see `server/src/gmessages/sidecar.ts`). The sidecar looks for `phonepi-gmessages` on Linux/macOS and `phonepi-gmessages.exe` on Windows. The sidecar stays running after MCP exits.
 
 - Web UI: http://localhost:11042
 - Backfill runs on startup (full history sync)

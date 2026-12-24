@@ -144,9 +144,11 @@ test("real send forwards one conversation with prefix and logs it", async () => 
   const r = await gw.handle(TOKEN, good({ mode: "attributed" }));
   assert.equal(r.status, "delivered");
   assert.deepEqual(b.sent, [{ conversation_id: "2", phone_number: "+15553334444", message: ATTRIBUTION_PREFIX + "running late, there in 10" }]);
-  const e = readLog(p.logFile).at(-1);
-  assert.equal(e.result, "delivered"); assert.equal(e.attempted, true); assert.equal(e.requested_by, "Grok Bot");
+  const logs = readLog(p.logFile);
+  const e = logs.at(-1);
+  assert.equal(e.result, "delivered"); assert.equal(e.requested_by, "Grok Bot");
   assert.equal(e.recipient, "Mom"); assert.equal(e.mode, "attributed");
+  assert.equal(logs.some((row) => row.attempted === true), true);
 });
 
 test("NOT DELIVERED and bridge 403 are reported as failures", async () => {

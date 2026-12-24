@@ -32,6 +32,8 @@ if [[ -n "${PHONEPI_WATCHDOG_OWNER:-}" ]]; then
 Environment=PHONEPI_WATCHDOG_OWNER=${PHONEPI_WATCHDOG_OWNER}
 Environment=PHONEPI_TEXTING_OWNER_FILE=${HOME_DIR}/.phonepi/texting-owner
 EOF
+else
+  rm -f /etc/systemd/system/phonepi-gmessages-watchdog.service.d/owner.conf
 fi
 
 systemctl daemon-reload

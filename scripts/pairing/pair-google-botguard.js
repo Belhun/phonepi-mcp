@@ -164,6 +164,9 @@ async function main() {
     try { process.kill(-proc.pid, "SIGKILL"); } catch {}
     try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
   };
+  const onStop = () => { cleanup().finally(() => process.exit(1)); };
+  process.on("SIGTERM", onStop);
+  process.on("SIGINT", onStop);
 
   try {
     const portFile = path.join(profileDir, "DevToolsActivePort");

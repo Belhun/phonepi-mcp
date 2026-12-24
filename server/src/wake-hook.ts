@@ -46,6 +46,7 @@ export interface WakePostRequest {
   body: WakePayload;
   headers: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export type WakePoster = (req: WakePostRequest) => Promise<{ ok: boolean }>;
@@ -139,18 +140,21 @@ export class WakeHook {
   private async run(payload: WakePayload): Promise<void> {
     const url = this.config.url;
     if (!url) return;
-    const req: WakePostRequest = {
-      url,
-      secret: this.config.secret,
-      body: payload,
-      headers: wakeHeaders(this.config.secret),
-      timeoutMs: this.config.timeoutMs,
-    };
     for (let attempt = 1; attempt <= this.config.maxAttempts; attempt++) {
+      const ac = new AbortController();
+      const req: WakePostRequest = {
+        url,
+        secret: this.config.secret,
+        body: payload,
+        headers: wakeHeaders(this.config.secret),
+        timeoutMs: this.config.timeoutMs,
+        signal: ac.signal,
+      };
       try {
         const result = await withTimeout(
           this.post(req),
-          this.config.timeoutMs
+          this.config.timeoutMs,
+          () => ac.abort()
         );
         if (result.ok) {
           this.rememberSuccess(payload.id);
@@ -286,9 +290,16 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+function withTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout?: () => void): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
+    const timer = setTimeout(() => {
+      try {
+        onTimeout?.();
+      } catch {
+        /* ignore abort errors */
+      }
+      reject(new Error("timeout"));
+    }, timeoutMs);
     work.then(
       (value) => {
         clearTimeout(timer);
@@ -336,7 +347,7 @@ export function postWake(req: WakePostRequest): Promise<{ ok: boolean }> {
     const request = lib.request(
       {
         protocol: parsed.protocol,
-        hostname: parsed.hostname,
+        hostname: parsed.hostname.replace(/^\[|\]$/g, ""),
         port: parsed.port,
         path: `${parsed.pathname}${parsed.search}`,
         method: "POST",
@@ -356,6 +367,17 @@ export function postWake(req: WakePostRequest): Promise<{ ok: boolean }> {
       request.destroy();
       finish(false);
     });
+    if (req.signal) {
+      if (req.signal.aborted) {
+        request.destroy();
+        finish(false);
+        return;
+      }
+      req.signal.addEventListener("abort", () => {
+        request.destroy();
+        finish(false);
+      });
+    }
     request.end(body);
   });
 }

@@ -23,6 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 umask 077
+rm -f "$DATA/pair-status.json"
 cp "$SRC" "$DATA/cookies-input.txt"
 chmod 600 "$DATA/cookies-input.txt"
 shred -u "$SRC" 2>/dev/null || rm -f "$SRC"

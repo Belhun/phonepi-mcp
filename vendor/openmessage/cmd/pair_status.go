@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -27,5 +28,7 @@ func writePairState(state PairState) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(dataDir, "pair-status.json"), payload, 0o600)
+	if err := os.WriteFile(filepath.Join(dataDir, "pair-status.json"), payload, 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not write pair-status.json: %v\n", err)
+	}
 }

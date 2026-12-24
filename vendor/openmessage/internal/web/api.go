@@ -330,9 +330,14 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 		defer rc.Close()
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			httpError(w, "read media: "+err.Error(), 502)
+			return
+		}
 		w.Header().Set("Content-Type", msg.MimeType)
 		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = io.Copy(w, rc)
+		_, _ = w.Write(data)
 	})
 
 	mux.HandleFunc("/api/react", func(w http.ResponseWriter, r *http.Request) {

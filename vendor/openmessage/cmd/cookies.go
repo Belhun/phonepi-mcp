@@ -131,14 +131,22 @@ func normalizeCurl(raw string) string {
 }
 
 var cookieHeaderRE = regexp.MustCompile(`(?i)(?:-H|--header)\s+"([^"]*cookie:\s*[^"]+)"`)
+var cookieHeaderSQRE = regexp.MustCompile(`(?i)(?:-H|--header)\s+'([^']*cookie:\s*[^']+)'`)
+
+func cookieValueFromHeader(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if idx := strings.Index(strings.ToLower(line), "cookie:"); idx >= 0 {
+		line = strings.TrimSpace(line[idx+len("cookie:"):])
+	}
+	return line, line != ""
+}
 
 func extractCookieHeader(normalized string) (string, bool) {
 	if m := cookieHeaderRE.FindStringSubmatch(normalized); len(m) == 2 {
-		line := strings.TrimSpace(m[1])
-		if idx := strings.Index(strings.ToLower(line), "cookie:"); idx >= 0 {
-			line = strings.TrimSpace(line[idx+len("cookie:"):])
-		}
-		return line, line != ""
+		return cookieValueFromHeader(m[1])
+	}
+	if m := cookieHeaderSQRE.FindStringSubmatch(normalized); len(m) == 2 {
+		return cookieValueFromHeader(m[1])
 	}
 	lower := strings.ToLower(normalized)
 	idx := strings.Index(lower, "cookie:")
@@ -147,7 +155,7 @@ func extractCookieHeader(normalized string) (string, bool) {
 	}
 	rest := normalized[idx+len("cookie:"):]
 	rest = strings.TrimSpace(rest)
-	if end := strings.Index(rest, `"`); end >= 0 {
+	if end := strings.IndexAny(rest, `"'`); end >= 0 {
 		rest = rest[:end]
 	}
 	return strings.TrimSpace(rest), rest != ""

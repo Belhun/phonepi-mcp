@@ -20,13 +20,21 @@ case "$cmd" in
       echo "send gateway already running"
       exit 0
     fi
-    mkdir -p "$(dirname "$PIDFILE")"
+    mkdir -p "$(dirname "$PIDFILE")" "$(dirname "$LOG")"
+    : >>"$LOG"
     if [[ ! -f "$REPO/server/dist/send-gateway-cli.js" ]]; then
       (cd "$REPO/server" && npm ci --silent && npm run build --silent)
     fi
     nohup node "$REPO/server/dist/send-gateway-cli.js" >>"$LOG" 2>&1 &
-    echo $! > "$PIDFILE"
+    pid=$!
+    echo "$pid" > "$PIDFILE"
     chmod 600 "$PIDFILE"
+    sleep 0.2
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "send gateway failed to start; see $LOG" >&2
+      rm -f "$PIDFILE"
+      exit 1
+    fi
     echo "send gateway started on 127.0.0.1:${PORT}"
     ;;
   stop)
