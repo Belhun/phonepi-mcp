@@ -1,0 +1,9 @@
+[Unit]
+Description=PhonePi Google Messages stream-drop watchdog
+After=phonepi-gmessages.service
+
+[Service]
+Type=oneshot
+Environment=PHONEPI_BRIDGE_UNIT=phonepi-gmessages
+Environment=OPENMESSAGES_PORT=11042
+ExecStart=/usr/local/lib/phonepi/watchdog.sh

@@ -1,6 +1,8 @@
 # PhonePi MCP: Turn your phone into a toolbox for AI assistants using Model Context Protocol
 
-A powerful MCP server and companion app that allows you to manage and control your phone remotely using natural language commands via your favorite MCP-supported AI apps such as Cursor and Claude Desktop. This project provides a comprehensive set of tools and APIs to interact with your mobile device programmatically.
+A powerful MCP server and companion app that lets you manage and control your phone remotely using natural language commands via MCP-supported AI apps such as Cursor and Claude Desktop.
+
+> **Google Messages pairing:** QR code pairing no longer works and is not supported. The only supported method is Google account sign-in plus BotGuard browser attestation (`pair-google`). See [docs/SETUP.md](docs/SETUP.md).
 
 ## Overview
 
@@ -20,27 +22,37 @@ Security is a high concern. Here are a few aspects taken into account around sec
 - On the app front, you are in charge of what permissions to give depending on the features you want to use.
 - The app and the server are linked over your local network. There's no 3p remote servers involved in linking.
 - It is highly recommended you use this app over a secure network. Avoid public networks like airports and restaurants.
-- Tailscale is highly recommended for creating a private & secure VPN to connect your phone and desktops
+- Tailscale is highly recommended for creating a private and secure VPN to connect your phone and desktops
+- Treat `session.json`, Google cookies, and gateway tokens as secrets. Never commit them.
 
 ## Getting Started
 
-For detailed documentation, features, and setup instructions, please visit:
-[phonepimcp.com](https://phonepimcp.com)
+For the full self-service path (app, Tailscale, Google account + BotGuard pairing, systemd, watchdog, wake hook, and checks), follow **[docs/SETUP.md](docs/SETUP.md)**.
+
+The public site [phonepimcp.com](https://phonepimcp.com) still covers the original MCP install. Pairing docs in this repo override any QR instructions there.
 
 ### Google Messages bridge (SMS + RCS)
 
-To pair or run the Google Messages sync server from the repo root:
+QR pairing is disabled. Pair once with Google account sign-in:
 
-```powershell
-.\pair-gmessages.ps1    # one-time QR pairing
-.\serve-gmessages.ps1   # sync server + web UI
+```bash
+# Build
+cd messages-bridge && go build -o phonepi-gmessages . && cd ..
+
+# Pair on this machine
+./scripts/pairing/pair-google-auto.sh --local
+
+# Run the sync server
+./messages-bridge/phonepi-gmessages serve
 ```
 
-See [messages-bridge/README.md](messages-bridge/README.md) for build prerequisites and details.
+Windows helpers `pair-gmessages.ps1` and `pair-gmessages.bat` now exit with an error and point at the setup guide. `serve-gmessages.ps1` still starts the bridge after you have a session.
+
+See [messages-bridge/README.md](messages-bridge/README.md) for build details.
 
 ## Support & Issues
 
-If you encounter any bugs or have feature requests, please [open an issue](https://github.com/yourusername/phone-mcp/issues) on our GitHub repository. We actively monitor and respond to issues.
+If you encounter any bugs or have feature requests, please [open an issue](https://github.com/Belhun/phonepi-mcp/issues) on our GitHub repository.
 
 ## Contributing
 
