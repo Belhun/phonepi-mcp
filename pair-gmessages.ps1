@@ -1,19 +1,10 @@
-# Pair PhonePi with Google Messages (QR code).
-# Run from repo root: .\pair-gmessages.ps1
+# Pair PhonePi with Google Messages.
+# QR pairing no longer works and is not supported.
+# Use Google account sign-in + BotGuard pairing instead:
+#   Linux:  ./scripts/pairing/pair-google-auto.sh --local
+#   Manual: ./scripts/pairing/pair-google.sh cookies.txt
+# See docs/SETUP.md.
 
 $ErrorActionPreference = "Stop"
-$BridgeDir = Join-Path $PSScriptRoot "messages-bridge"
-$Exe = Join-Path $BridgeDir "phonepi-gmessages.exe"
-
-if (-not (Test-Path $Exe)) {
-    Write-Host "phonepi-gmessages.exe not found; building..." -ForegroundColor Yellow
-    & (Join-Path $BridgeDir "build.ps1")
-}
-
-Push-Location $BridgeDir
-try {
-    & $Exe pair @args
-    exit $LASTEXITCODE
-} finally {
-    Pop-Location
-}
+Write-Error "QR pairing is disabled. Google Messages QR pairing no longer works and is not supported. Use Google account sign-in + BotGuard pairing (pair-google). See docs/SETUP.md."
+exit 1

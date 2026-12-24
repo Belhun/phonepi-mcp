@@ -58,12 +58,12 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 		var err error
 
 		if conversationID != "" {
-			conv, err = a.Client.GM.GetConversation(conversationID)
+			conv, err = a.Client.GM.GetConversation(ctx, conversationID)
 			if err != nil {
 				return errorResult(fmt.Sprintf("failed to load conversation %s: %v", conversationID, err)), nil
 			}
 		} else {
-			convResp, convErr := a.Client.GM.GetOrCreateConversation(&gmproto.GetOrCreateConversationRequest{
+			convResp, convErr := a.Client.GM.GetOrCreateConversation(ctx, &gmproto.GetOrCreateConversationRequest{
 				Numbers: []*gmproto.ContactNumber{{
 					MysteriousInt: 7,
 					Number:        phone,
@@ -79,7 +79,7 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 			}
 			conversationID = conv.GetConversationID()
 			// Refresh full conversation for participant + SIM metadata.
-			if full, fullErr := a.Client.GM.GetConversation(conversationID); fullErr == nil && full != nil {
+			if full, fullErr := a.Client.GM.GetConversation(ctx, conversationID); fullErr == nil && full != nil {
 				conv = full
 			}
 		}
@@ -107,7 +107,7 @@ func sendMessageHandler(a *app.App) server.ToolHandlerFunc {
 		participantID, sim := choice.ParticipantID, choice.SIM
 		payload := buildSendPayload(conversationID, message, participantID, sim)
 
-		resp, err := a.Client.GM.SendMessage(payload)
+		resp, err := a.Client.GM.SendMessage(ctx, payload)
 		if err != nil {
 			return errorResult(fmt.Sprintf("send failed (transport error): %v", err)), nil
 		}

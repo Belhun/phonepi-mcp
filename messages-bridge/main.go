@@ -54,7 +54,9 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "pair":
-		err = cmd.RunPair(logger)
+		err = fmt.Errorf("QR pairing no longer works and is not supported. Use pair-google (Google account sign-in + BotGuard)")
+	case "pair-google":
+		err = cmd.RunPairGoogle(logger)
 	case "serve":
 		err = cmd.RunServe(logger)
 	case "send":
@@ -78,10 +80,15 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "PhonePi Google Messages bridge (openmessage)")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Usage: phonepi-gmessages <command>")
-	fmt.Fprintln(os.Stderr, "  pair   - Pair with Google Messages via QR code")
-	fmt.Fprintln(os.Stderr, "  serve  - Start sync server + web UI + HTTP tool bridge")
+	fmt.Fprintln(os.Stderr, "  pair-google  - Pair via Google account cookies + BotGuard token, then tap the phone emoji")
+	fmt.Fprintln(os.Stderr, "  serve        - Start sync server + web UI + HTTP tool bridge")
+	fmt.Fprintln(os.Stderr, "  send         - Send a message to a conversation")
+	fmt.Fprintln(os.Stderr, "")
+	fmt.Fprintln(os.Stderr, "QR pairing (pair) no longer works and is not supported.")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Environment:")
-	fmt.Fprintln(os.Stderr, "  PHONEPI_GMESSAGES_DATA_DIR  Session + SQLite (default %USERPROFILE%\\.local\\share\\phonepi-gmessages)")
+	fmt.Fprintln(os.Stderr, "  PHONEPI_GMESSAGES_DATA_DIR  Session + SQLite (default ~/.local/share/phonepi-gmessages)")
 	fmt.Fprintln(os.Stderr, "  OPENMESSAGES_PORT           HTTP port (default 11042)")
+	fmt.Fprintln(os.Stderr, "  OPENMESSAGES_BIND           Listen address (default 127.0.0.1)")
+	fmt.Fprintln(os.Stderr, "  OPENMESSAGES_READONLY       Set to 1 to enable the read-only HTTP guard")
 }

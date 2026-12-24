@@ -1,5 +1,7 @@
 # Google Messages web pairing (SMS + RCS)
 
+> **QR pairing no longer works and is not supported.** The only supported method is Google account sign-in plus BotGuard browser attestation (`pair-google`). See [docs/SETUP.md](../docs/SETUP.md).
+
 PhonePi reads carrier SMS through the Android app (`get_sms_messages`). **RCS and many Google Messages chats never appear in `Telephony.Sms`**, which is why contact-based SMS queries can return zero messages even when the chat is visible in Google Messages.
 
 This document describes the **Google Messages bridge**: a desktop pairing path adapted from [openmessage](https://github.com/FreesoSaiFared/openmessage), vendored under `vendor/openmessage`.
@@ -101,21 +103,23 @@ PhonePi prefixes tools with `gm_` to avoid clashing with `send_message` (interac
 
 ## Pairing UX
 
-```powershell
+QR device pairing is disabled. Build the bridge, then pair with Google account cookies and a BotGuard token:
+
+```bash
 cd messages-bridge
-.\build.ps1
-.\phonepi-gmessages.exe pair
+go build -o phonepi-gmessages .
+../scripts/pairing/pair-google-auto.sh --local
 ```
 
-QR displays in terminal. On phone: **Google Messages → Settings → Device pairing → Pair a device**.
+The command prints `EMOJI: ...`. Tap that emoji in Google Messages on the phone. Session data is written to `session.json` automatically. Cookie and token values are not printed.
 
 Then:
 
-```powershell
-.\phonepi-gmessages.exe serve
+```bash
+./phonepi-gmessages serve
 ```
 
-Or rely on **auto-start**: when the PhonePi Node MCP server boots and `session.json` exists, it spawns `phonepi-gmessages serve` if port 11042 is free (see `server/src/gmessages/sidecar.ts`). The sidecar stays running after MCP exits.
+Or rely on **auto-start**: when the PhonePi Node MCP server boots and `session.json` exists, it spawns `phonepi-gmessages serve` if port 11042 is free (see `server/src/gmessages/sidecar.ts`). The sidecar looks for `phonepi-gmessages` on Linux/macOS and `phonepi-gmessages.exe` on Windows. The sidecar stays running after MCP exits.
 
 - Web UI: http://localhost:11042
 - Backfill runs on startup (full history sync)
@@ -123,8 +127,9 @@ Or rely on **auto-start**: when the PhonePi Node MCP server boots and `session.j
 
 ## Security
 
-- **Local only** — bridge binds localhost; no cloud relay except Google’s own Messages protocol
-- **Session file** — equivalent to “Messages for Web” access; protect `session.json`
+- **Local only** — bridge binds localhost by default; no cloud relay except Google's own Messages protocol
+- **Session file** — equivalent to "Messages for Web" access; protect `session.json`
+- **BotGuard** — since Google started returning HTTP 403 / TachyonError 49, pairing needs a browser attestation token minted on the same egress IP as sign-in
 - **Untrusted content** — openmessage prepends a prompt-injection warning on message reads; preserved in tool output
 - **No Android permission changes** — pairing does not use `READ_SMS` on the companion app
 
