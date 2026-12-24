@@ -70,7 +70,7 @@ func fetchAndCacheContacts(a *app.App) error {
 	if a.Client == nil {
 		return fmt.Errorf("not connected")
 	}
-	resp, err := a.Client.GM.ListContacts()
+	resp, err := a.Client.GM.ListContacts(context.Background(), "")
 	if err != nil {
 		return err
 	}

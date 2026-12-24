@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,7 +99,7 @@ func (a *App) LoadAndConnect() error {
 	}
 	cli.GM.SetEventHandler(a.EventHandler.Handle)
 
-	if err := cli.GM.Connect(); err != nil {
+	if err := cli.GM.Connect(context.Background()); err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
 	a.Connected.Store(true)

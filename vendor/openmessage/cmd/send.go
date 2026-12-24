@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -22,7 +23,7 @@ func RunSend(logger zerolog.Logger, conversationID, message string) error {
 		return fmt.Errorf("connect: %w", err)
 	}
 
-	conv, err := a.Client.GM.GetConversation(conversationID)
+	conv, err := a.Client.GM.GetConversation(context.Background(), conversationID)
 	if err != nil {
 		return fmt.Errorf("get conversation: %w", err)
 	}
@@ -38,7 +39,7 @@ func RunSend(logger zerolog.Logger, conversationID, message string) error {
 	}
 
 	tmpID := uuid.NewString()
-	_, err = a.Client.GM.SendMessage(&gmproto.SendMessageRequest{
+	_, err = a.Client.GM.SendMessage(context.Background(), &gmproto.SendMessageRequest{
 		ConversationID: conversationID,
 		TmpID:          tmpID,
 		MessagePayload: &gmproto.MessagePayload{

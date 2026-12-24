@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -20,7 +21,7 @@ func (a *App) Backfill() error {
 
 	a.Logger.Info().Msg("Starting backfill of conversations and messages")
 
-	resp, err := a.Client.GM.ListConversations(100, gmproto.ListConversationsRequest_INBOX)
+	resp, err := a.Client.GM.ListConversations(context.Background(), &gmproto.ListConversationsRequest{Count: 100, Folder: gmproto.ListConversationsRequest_INBOX})
 	if err != nil {
 		return fmt.Errorf("list conversations: %w", err)
 	}
@@ -35,7 +36,7 @@ func (a *App) Backfill() error {
 		}
 
 		// Fetch recent messages for each conversation
-		msgResp, err := a.Client.GM.FetchMessages(conv.GetConversationID(), 20, nil)
+		msgResp, err := a.Client.GM.FetchMessages(context.Background(), conv.GetConversationID(), 20, nil)
 		if err != nil {
 			a.Logger.Warn().Err(err).Str("conv_id", conv.GetConversationID()).Msg("Failed to fetch messages")
 			continue
@@ -66,7 +67,7 @@ func (a *App) DeepBackfill() {
 	// Paginate through all conversations
 	var cursor *gmproto.Cursor
 	for {
-		resp, err := a.Client.GM.ListConversations(100, gmproto.ListConversationsRequest_INBOX)
+		resp, err := a.Client.GM.ListConversations(context.Background(), &gmproto.ListConversationsRequest{Count: 100, Folder: gmproto.ListConversationsRequest_INBOX})
 		if err != nil {
 			a.Logger.Error().Err(err).Msg("Deep backfill: list conversations failed")
 			break
@@ -110,7 +111,7 @@ func (a *App) deepBackfillConversation(convID string) int {
 	var cursor *gmproto.Cursor
 
 	for {
-		resp, err := a.Client.GM.FetchMessages(convID, 50, cursor)
+		resp, err := a.Client.GM.FetchMessages(context.Background(), convID, 50, cursor)
 		if err != nil {
 			a.Logger.Warn().Err(err).Str("conv_id", convID).Msg("Deep backfill: fetch messages failed")
 			break

@@ -129,7 +129,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 		// Fetch conversation to get SIM and participant info
-		conv, err := cli.GM.GetConversation(req.ConversationID)
+		conv, err := cli.GM.GetConversation(r.Context(), req.ConversationID)
 		if err != nil {
 			httpError(w, "get conversation: "+err.Error(), 502)
 			return
@@ -159,7 +159,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			Bool("has_sim", choice.SIM != nil).
 			Msg("Sending message")
 
-		resp, err := cli.GM.SendMessage(payload)
+		resp, err := cli.GM.SendMessage(r.Context(), payload)
 		if err != nil {
 			httpError(w, "send message: "+err.Error(), 502)
 			return
@@ -217,7 +217,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 
-		conv, err := cli.GM.GetConversation(convID)
+		conv, err := cli.GM.GetConversation(r.Context(), convID)
 		if err != nil {
 			httpError(w, "get conversation: "+err.Error(), 502)
 			return
@@ -255,7 +255,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 		}
 
 		// Upload media via libgm
-		media, err := cli.GM.UploadMedia(data, header.Filename, mime)
+		media, err := cli.GM.UploadMedia(r.Context(), data, header.Filename, mime)
 		if err != nil {
 			httpError(w, "upload media: "+err.Error(), 502)
 			return
@@ -272,7 +272,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			Str("reason", choice.Reason).
 			Msg("Sending media message")
 
-		resp, err := cli.GM.SendMessage(payload)
+		resp, err := cli.GM.SendMessage(r.Context(), payload)
 		if err != nil {
 			httpError(w, "send message: "+err.Error(), 502)
 			return
@@ -324,14 +324,15 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			httpError(w, "invalid decryption key", 500)
 			return
 		}
-		data, err := cli.GM.DownloadMedia(msg.MediaID, key)
+		rc, err := cli.GM.DownloadMedia(r.Context(), msg.MediaID, key)
 		if err != nil {
 			httpError(w, "download media: "+err.Error(), 502)
 			return
 		}
+		defer rc.Close()
 		w.Header().Set("Content-Type", msg.MimeType)
 		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Write(data)
+		_, _ = io.Copy(w, rc)
 	})
 
 	mux.HandleFunc("/api/react", func(w http.ResponseWriter, r *http.Request) {
@@ -362,7 +363,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 
 		var conv *gmproto.Conversation
 		if req.ConversationID != "" {
-			loaded, err := cli.GM.GetConversation(req.ConversationID)
+			loaded, err := cli.GM.GetConversation(r.Context(), req.ConversationID)
 			if err != nil {
 				httpError(w, "get conversation: "+err.Error(), 502)
 				return
@@ -380,7 +381,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 		}
 
 		payload := BuildReactionPayload(req.MessageID, req.Emoji, req.Action, choice.SIM)
-		resp, err := cli.GM.SendReaction(payload)
+		resp, err := cli.GM.SendReaction(r.Context(), payload)
 		if err != nil {
 			httpError(w, "send reaction: "+err.Error(), 502)
 			return
@@ -411,7 +412,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			return
 		}
 
-		convResp, err := cli.GM.GetOrCreateConversation(&gmproto.GetOrCreateConversationRequest{
+		convResp, err := cli.GM.GetOrCreateConversation(r.Context(), &gmproto.GetOrCreateConversationRequest{
 			Numbers: []*gmproto.ContactNumber{
 				{
 					MysteriousInt: 7,
@@ -533,7 +534,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 		}
 
 		// Use the same send logic as /api/send
-		conv, err := cli.GM.GetConversation(draft.ConversationID)
+		conv, err := cli.GM.GetConversation(r.Context(), draft.ConversationID)
 		if err != nil {
 			httpError(w, "get conversation: "+err.Error(), 502)
 			return
@@ -562,7 +563,7 @@ func APIHandlerFullWithApp(toolApp *app.App, store *db.Store, cli *client.Client
 			Str("reason", choice.Reason).
 			Msg("Sending draft message")
 
-		resp, err := cli.GM.SendMessage(payload)
+		resp, err := cli.GM.SendMessage(r.Context(), payload)
 		if err != nil {
 			httpError(w, "send message: "+err.Error(), 502)
 			return

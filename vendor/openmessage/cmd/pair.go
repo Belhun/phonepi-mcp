@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -70,7 +71,7 @@ func RunPair(logger zerolog.Logger) error {
 	}()
 
 	// Start login - shows first QR code
-	qrURL, err := cli.GM.StartLogin()
+	qrURL, err := cli.GM.StartLogin(context.Background())
 	if err != nil {
 		return fmt.Errorf("start login: %w", err)
 	}
