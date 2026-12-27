@@ -1,0 +1,21 @@
+[Unit]
+Description=PhonePi Google Messages bridge (HTTP tool bridge on 127.0.0.1:11042)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=PHONEPI_USER
+Group=PHONEPI_USER
+Environment=HOME=PHONEPI_HOME
+Environment=PHONEPI_GMESSAGES_DATA_DIR=PHONEPI_HOME/.local/share/phonepi-gmessages
+Environment=OPENMESSAGES_PORT=11042
+Environment=OPENMESSAGES_BIND=127.0.0.1
+Environment=OPENMESSAGES_READONLY=1
+ExecStart=/usr/local/bin/phonepi-gmessages serve
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

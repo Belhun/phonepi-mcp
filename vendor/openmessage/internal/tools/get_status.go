@@ -25,7 +25,7 @@ func getStatusHandler(a *app.App) server.ToolHandlerFunc {
 
 		if a.Client == nil {
 			sb.WriteString("Status: not connected\n")
-			sb.WriteString("Run 'phonepi-gmessages pair' to connect.\n")
+			sb.WriteString("Run 'phonepi-gmessages pair-google' to connect.\n")
 			return textResult(sb.String()), nil
 		}
 

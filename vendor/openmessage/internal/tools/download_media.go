@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,9 +52,14 @@ func downloadMediaHandler(a *app.App) server.ToolHandlerFunc {
 			return errorResult(fmt.Sprintf("invalid decryption key: %v", err)), nil
 		}
 
-		data, err := a.Client.GM.DownloadMedia(msg.MediaID, key)
+		rc, err := a.Client.GM.DownloadMedia(ctx, msg.MediaID, key)
 		if err != nil {
 			return errorResult(fmt.Sprintf("download media: %v", err)), nil
+		}
+		defer rc.Close()
+		data, err := io.ReadAll(rc)
+		if err != nil {
+			return errorResult(fmt.Sprintf("read media: %v", err)), nil
 		}
 
 		// Determine file extension from mime type

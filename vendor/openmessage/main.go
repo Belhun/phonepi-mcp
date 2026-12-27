@@ -15,8 +15,8 @@ func main() {
 		With().Timestamp().Logger().Level(level)
 
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: openmessage <pair|serve|send>")
-		fmt.Fprintln(os.Stderr, "  pair                          - Pair with your phone via QR code")
+		fmt.Fprintln(os.Stderr, "Usage: openmessage <pair-google|serve|send>")
+		fmt.Fprintln(os.Stderr, "  pair-google                   - Pair via Google account cookies + BotGuard")
 		fmt.Fprintln(os.Stderr, "  serve                         - Start MCP server (stdio)")
 		fmt.Fprintln(os.Stderr, "  send <conversation_id> <msg>  - Send message to a conversation")
 		os.Exit(1)
@@ -25,7 +25,9 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "pair":
-		err = cmd.RunPair(logger)
+		err = fmt.Errorf("QR pairing no longer works and is not supported. Use pair-google")
+	case "pair-google":
+		err = cmd.RunPairGoogle(logger)
 	case "serve":
 		err = cmd.RunServe(logger)
 	case "send":
@@ -42,7 +44,7 @@ func main() {
 		err = cmd.RunDebugMedia(logger, os.Args[2])
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", os.Args[1])
-		fmt.Fprintln(os.Stderr, "Usage: openmessage <pair|serve|send>")
+		fmt.Fprintln(os.Stderr, "Usage: openmessage <pair-google|serve|send>")
 		os.Exit(1)
 	}
 

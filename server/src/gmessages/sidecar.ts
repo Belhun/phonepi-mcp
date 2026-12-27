@@ -30,7 +30,15 @@ function gmessagesPort(): number {
 function resolveGmessagesExe(): string {
   // server/dist/gmessages/sidecar.js -> repo root -> messages-bridge/
   const repoRoot = path.resolve(__dirname, "..", "..", "..");
-  return path.join(repoRoot, "messages-bridge", "phonepi-gmessages.exe");
+  const dir = path.join(repoRoot, "messages-bridge");
+  const candidates = process.platform === "win32"
+    ? ["phonepi-gmessages.exe", "phonepi-gmessages"]
+    : ["phonepi-gmessages", "phonepi-gmessages.exe"];
+  for (const name of candidates) {
+    const candidate = path.join(dir, name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(dir, candidates[0]);
 }
 
 function isPortInUse(port: number, host = "127.0.0.1"): Promise<boolean> {
@@ -58,7 +66,7 @@ export async function ensureGmessagesSidecar(): Promise<void> {
   if (!fs.existsSync(sessionPath)) {
     console.error(
       "[gmessages] No pairing session; skipping sidecar start.",
-      `Pair with messages-bridge\\phonepi-gmessages.exe pair (${sessionPath})`
+      `Pair with phonepi-gmessages pair-google (${sessionPath}). See docs/SETUP.md.`
     );
     return;
   }

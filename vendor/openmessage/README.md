@@ -21,11 +21,14 @@ go build -o openmessage .
 
 ### 2. Pair with your phone
 
+QR pairing no longer works and is not supported. Use Google account sign-in + BotGuard:
+
 ```bash
-./openmessage pair
+# cookies-input.txt in the data dir: JSON cookies, cURL, or cookies+botguard_token envelope
+./openmessage pair-google
 ```
 
-A QR code appears in your terminal. On your phone, open **Google Messages > Settings > Device pairing > Pair a device** and scan it. The session saves to `~/.local/share/openmessage/session.json`.
+Tap the emoji shown in the terminal in Google Messages on the phone. Put the cookie input in `~/.local/share/phonepi-gmessages/cookies-input.txt` unless `PHONEPI_GMESSAGES_DATA_DIR` or `OPENMESSAGES_DATA_DIR` is set. The session saves to `session.json` in that directory.
 
 ### 3. Start the server
 
@@ -90,7 +93,8 @@ The web UI runs at `http://localhost:7007` when the server is started. It provid
 
 | Env var | Default | Purpose |
 |---------|---------|---------|
-| `OPENMESSAGES_DATA_DIR` | `~/.local/share/openmessage` | Data directory (DB + session) |
+| `OPENMESSAGES_DATA_DIR` | `~/.local/share/phonepi-gmessages` | Data directory (DB + session) |
+| `PHONEPI_GMESSAGES_DATA_DIR` | `~/.local/share/phonepi-gmessages` | PhonePi override for the same directory |
 | `OPENMESSAGES_LOG_LEVEL` | `info` | Log level (debug/info/warn/error/trace) |
 | `OPENMESSAGES_PORT` | `7007` | Web UI port |
 
@@ -108,7 +112,7 @@ The web UI runs at `http://localhost:7007` when the server is started. It provid
 ```bash
 go test ./...        # Run all tests
 go build .           # Build binary
-./openmessage pair  # Pair with phone
+./openmessage pair-google  # Pair with Google account cookies (+ BotGuard)
 ./openmessage serve # Start server
 ```
 

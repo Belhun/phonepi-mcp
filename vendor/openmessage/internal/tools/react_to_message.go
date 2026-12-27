@@ -55,7 +55,7 @@ func reactToMessageHandler(a *app.App) server.ToolHandlerFunc {
 
 		var conv *gmproto.Conversation
 		if conversationID != "" {
-			loaded, err := a.Client.GM.GetConversation(conversationID)
+			loaded, err := a.Client.GM.GetConversation(ctx, conversationID)
 			if err != nil {
 				return errorResult(fmt.Sprintf("failed to load conversation %s: %v", conversationID, err)), nil
 			}
@@ -75,7 +75,7 @@ func reactToMessageHandler(a *app.App) server.ToolHandlerFunc {
 		sim := choice.SIM
 
 		payload := buildReactionPayload(messageID, emoji, action, sim)
-		resp, err := a.Client.GM.SendReaction(payload)
+		resp, err := a.Client.GM.SendReaction(ctx, payload)
 		if err != nil {
 			return errorResult(fmt.Sprintf("send reaction: %v", err)), nil
 		}

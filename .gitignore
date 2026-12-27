@@ -4,3 +4,14 @@ dist
 *.exe
 *.exe~
 Inspect/
+.env
+.env.*
+!**/.env.example
+session.json
+cookies-input.txt
+pair-status.json
+*.har
+messages-bridge/phonepi-gmessages
+__pycache__/
+*.pyc
+

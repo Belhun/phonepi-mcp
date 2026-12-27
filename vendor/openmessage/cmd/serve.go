@@ -64,7 +64,11 @@ func RunServe(logger zerolog.Logger) error {
 		a.Unpair,
 		a.DeepBackfill,
 	)
-	ln, err := net.Listen("tcp", ":"+port)
+	if readOnlyEnabled() {
+		httpHandler = readOnlyGuard(httpHandler)
+		logger.Info().Msg("Read-only guard enabled (send/react/draft/MCP disabled)")
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(bindAddr(), port))
 	if err != nil {
 		return fmt.Errorf("listen on port %s: %w", port, err)
 	}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,7 +78,7 @@ func New(logger zerolog.Logger) (*App, error) {
 func (a *App) LoadAndConnect() error {
 	sessionData, err := client.LoadSession(a.SessionPath)
 	if err != nil {
-		return fmt.Errorf("load session (run 'phonepi-gmessages pair' first): %w", err)
+		return fmt.Errorf("load session (run 'phonepi-gmessages pair-google' first): %w", err)
 	}
 
 	cli, err := client.NewFromSession(sessionData, a.Logger)
@@ -98,7 +99,7 @@ func (a *App) LoadAndConnect() error {
 	}
 	cli.GM.SetEventHandler(a.EventHandler.Handle)
 
-	if err := cli.GM.Connect(); err != nil {
+	if err := cli.GM.Connect(context.Background()); err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
 	a.Connected.Store(true)
