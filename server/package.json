@@ -11,7 +11,8 @@
     "build": "tsc",
     "test": "npm run build && node --test ./test/*.test.js",
     "start": "node dist/index.js",
-    "dev": "nodemon --watch 'src/**/*.ts' --exec 'ts-node' src/index.ts"
+    "dev": "nodemon --watch 'src/**/*.ts' --exec 'ts-node' src/index.ts",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/audit-log.test.js dist-test/gmessages/dry-run.test.js"
   },
   "keywords": [
     "mcp",

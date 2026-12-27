@@ -35,16 +35,16 @@ import dev.phonepi.companion.connection.ConnectionState
 import dev.phonepi.companion.connection.SetupBus
 
 @Composable
-fun ConnectScreen() {
+fun ConnectScreen(onOpenAuditor: () -> Unit = {}) {
     val context = LocalContext.current
     val state by ConnectionController.state.collectAsState()
     val setup by SetupBus.pending.collectAsState()
 
     val saved = remember { ConnectionPrefs.getLastSuccessful(context.applicationContext) }
-    var host by remember {
+    var host by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(saved?.host ?: ConnectionPrefs.DEFAULT_HOST)
     }
-    var port by remember {
+    var port by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf((saved?.port ?: ConnectionPrefs.DEFAULT_PORT).toString())
     }
 
@@ -140,6 +140,9 @@ fun ConnectScreen() {
                 port = ConnectionPrefs.DEFAULT_PORT.toString()
             }) {
                 Text("Forget saved host")
+            }
+            OutlinedButton(onClick = onOpenAuditor) {
+                Text("Open Auditor")
             }
         }
 

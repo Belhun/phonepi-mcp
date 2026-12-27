@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyDryRun, coerceDryRun } from "./dry-run.ts";
+import { applyDryRun, coerceDryRun } from "./dry-run.js";
 
 const cases: Array<{ name: string; in: unknown; omit?: boolean; want?: boolean; wantErr?: boolean }> = [
   { name: "omitted", in: undefined, omit: true, want: false },

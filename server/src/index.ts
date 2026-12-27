@@ -16,6 +16,12 @@ import {
   isGmTool,
   stopGmessagesSidecar,
 } from "./gmessages/index.js";
+import {
+  appendPhoneAuditEvents,
+  appendServerAudit,
+  clampAuditQuery,
+  queryPhoneAuditLog,
+} from "./audit-log.js";
 
 // Toggle this to true to enable debug logging for websocket
 const DEBUG_WEBSOCKET = false;
@@ -234,6 +240,11 @@ class PhonePiMCPServer {
       this.phoneConnection = ws;
       this.lastPing = Date.now();
       console.error("[WebSocket] Phone connected");
+      appendServerAudit({
+        category: "phonepi_action",
+        action: "phone_connected",
+        source: "phonepi",
+      });
 
       ws.on("message", async (data) => {
         await this.processIncomingMessage(ws, data);
@@ -245,6 +256,12 @@ class PhonePiMCPServer {
             reason || "unknown"
           })`
         );
+        appendServerAudit({
+          category: "phonepi_action",
+          action: "phone_disconnected",
+          source: "phonepi",
+          details: { code, reason: reason ? String(reason) : "" },
+        });
         this.phoneConnection = null;
       });
 
@@ -309,6 +326,23 @@ class PhonePiMCPServer {
       // Process different message types
       if (message.type === "pong") {
         this.lastPing = Date.now();
+      } else if (message.type === "audit_events") {
+        const ids = appendPhoneAuditEvents(message.events);
+        appendServerAudit({
+          category: "phonepi_action",
+          action: "phone_audit_sync",
+          source: "phonepi",
+          details: { count: ids.length },
+        });
+        try {
+          ws.send(JSON.stringify({ type: "audit_ack", ids }));
+        } catch (error) {
+          console.error(
+            `[WebSocket] Failed to ack audit events: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       } else if (message.type === "response") {
         if (!message.requestId) {
           console.error(
@@ -580,6 +614,40 @@ class PhonePiMCPServer {
         );
       }
     }
+  }
+
+  private async forwardToolToPhone(
+    tool: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (!this.phoneConnection || this.phoneConnection.readyState !== WebSocket.OPEN) {
+      throw new Error("Phone not connected or connection not ready");
+    }
+    const requestId = `req-${++this.requestCounter}`;
+    return await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pendingRequests.delete(requestId);
+        reject(new Error("Request timed out after 30 seconds"));
+      }, 30000);
+      this.pendingRequests.set(requestId, (response) => {
+        clearTimeout(timeout);
+        resolve(response);
+      });
+      try {
+        this.phoneConnection?.send(
+          JSON.stringify({
+            type: "request",
+            requestId,
+            tool,
+            params,
+          }),
+        );
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingRequests.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   private setupMcpHandlers() {
@@ -1351,12 +1419,129 @@ class PhonePiMCPServer {
             required: ["title", "body"],
           },
         },
+        {
+          name: "get_audit_log",
+          description:
+            "Read the phone audit trail of volume, audio, DND, settings, connectivity, and PhonePi actions. Optional filters: since (epoch ms), category, source, limit (default 50, cap 200).",
+          inputSchema: {
+            type: "object",
+            properties: {
+              since: {
+                type: "number",
+                description: "Unix epoch ms. Only events at or after this time.",
+              },
+              category: {
+                type: "string",
+                description:
+                  "Filter by category: volume, audio_mode, audio_routing, dnd, settings, connectivity, phonepi_action",
+              },
+              source: {
+                type: "string",
+                description: "Filter by source: phonepi or external_or_system",
+              },
+              limit: {
+                type: "number",
+                description: "Max events to return (default 50, cap 200)",
+              },
+            },
+            required: [],
+          },
+        },
         ...GM_TOOL_SCHEMAS,
       ],
     }));
 
     // Handle tool calls
     this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      appendServerAudit({
+        category: "phonepi_action",
+        action: "mcp_tool",
+        source: "phonepi",
+        stream: request.params.name,
+        details: { arguments: request.params.arguments || {} },
+      });
+
+      if (request.params.name === "get_audit_log") {
+        const args = clampAuditQuery(
+          (request.params.arguments || {}) as {
+            since?: number;
+            category?: string;
+            source?: string;
+            limit?: number;
+          },
+        );
+        if (
+          this.phoneConnection &&
+          this.phoneConnection.readyState === WebSocket.OPEN
+        ) {
+          try {
+            const phoneResult = await this.forwardToolToPhone("get_audit_log", {
+              since: args.since,
+              category: args.category,
+              source: args.source,
+              limit: args.limit,
+            });
+            const phoneStatus =
+              phoneResult &&
+              typeof phoneResult === "object" &&
+              "status" in phoneResult
+                ? String((phoneResult as { status?: unknown }).status)
+                : "";
+            if (phoneStatus === "error") {
+              throw new Error(
+                typeof (phoneResult as { error?: unknown }).error === "string"
+                  ? String((phoneResult as { error?: unknown }).error)
+                  : "Phone audit query failed",
+              );
+            }
+            return {
+              content: [{ type: "text", text: JSON.stringify(phoneResult, null, 2) }],
+            };
+          } catch (error: unknown) {
+            const fallback = queryPhoneAuditLog(args);
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify(
+                    {
+                      status: "success",
+                      source: "server_cache",
+                      warning:
+                        error instanceof Error
+                          ? error.message
+                          : "Phone query failed; returning synced events",
+                      count: fallback.length,
+                      events: fallback,
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ],
+            };
+          }
+        }
+        const cached = queryPhoneAuditLog(args);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  status: "success",
+                  source: "server_cache",
+                  count: cached.length,
+                  events: cached,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      }
+
       if (isGmTool(request.params.name)) {
         try {
           const result = await gmessagesClient.callTool(

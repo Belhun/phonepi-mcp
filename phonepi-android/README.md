@@ -10,6 +10,7 @@ Scaffold + Milestone 1 start:
 - `connectedDevice` foreground service (no Android 15/16 6-hour cap)
 - `ToolRouter` with one-handler-per-tool dispatch and a uniform `{status}` envelope
 - First tool: `get_battery_level`
+- System Auditor for volume, audio routing, DND, and PhonePi actions. See [`../docs/AUDITOR.md`](../docs/AUDITOR.md).
 - Compose connect screen (host, port, connect/disconnect, live status)
 
 Remaining tools follow the milestone plan in [`../design/04-tool-handlers.md`](../design/04-tool-handlers.md).

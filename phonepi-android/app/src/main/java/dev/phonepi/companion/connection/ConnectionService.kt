@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dev.phonepi.companion.R
+import dev.phonepi.companion.audit.SystemAuditManager
 import dev.phonepi.companion.protocol.ToolRouter
 import dev.phonepi.companion.tools.AddContactTool
 import dev.phonepi.companion.tools.AddSnippetTool
@@ -18,6 +19,7 @@ import dev.phonepi.companion.tools.ClipboardTool
 import dev.phonepi.companion.tools.DeleteContactTool
 import dev.phonepi.companion.tools.DeleteSnippetTool
 import dev.phonepi.companion.tools.FindPhoneTool
+import dev.phonepi.companion.tools.GetAuditLogTool
 import dev.phonepi.companion.tools.GetAllSnippetsTool
 import dev.phonepi.companion.tools.GetContactByIdTool
 import dev.phonepi.companion.tools.GetRecentCallsTool
@@ -59,10 +61,16 @@ class ConnectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         NotificationHelper.ensureChannels(applicationContext)
+        SystemAuditManager.onForegroundServiceStarted(applicationContext)
+        SystemAuditManager.recordPhonePiAction(
+            action = "service_started",
+            stream = "connection_service",
+        )
         val ctx = applicationContext
         val router = ToolRouter(
             listOf(
                 BatteryTool(ctx),
+                GetAuditLogTool(),
                 ClipboardTool(ctx),
                 TimerTool(ctx),
                 SendNotificationTool(ctx),
@@ -100,6 +108,10 @@ class ConnectionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            SystemAuditManager.recordPhonePiAction(
+                action = "service_stop",
+                stream = "connection_service",
+            )
             manager.disconnect()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -124,6 +136,11 @@ class ConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        SystemAuditManager.recordPhonePiAction(
+            action = "service_stopped",
+            stream = "connection_service",
+        )
+        SystemAuditManager.onForegroundServiceStopped()
         scope.cancel()
         super.onDestroy()
     }

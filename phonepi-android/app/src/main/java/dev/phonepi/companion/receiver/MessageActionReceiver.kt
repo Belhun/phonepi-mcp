@@ -3,14 +3,23 @@ package dev.phonepi.companion.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import dev.phonepi.companion.audit.SystemAuditManager
 import dev.phonepi.companion.messaging.MessageRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 class MessageActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val messageId = intent.getStringExtra(EXTRA_MESSAGE_ID) ?: return
+        SystemAuditManager.recordPhonePiAction(
+            action = "local_trigger",
+            stream = "message_action",
+            newValue = intent.action,
+            details = buildJsonObject { put("messageId", messageId) },
+        )
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {

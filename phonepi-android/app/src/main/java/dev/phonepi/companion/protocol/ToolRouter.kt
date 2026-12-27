@@ -1,7 +1,10 @@
 package dev.phonepi.companion.protocol
 
+import dev.phonepi.companion.audit.SystemAuditManager
 import dev.phonepi.companion.log.ActivityLog
 import dev.phonepi.companion.tools.ToolHandler
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Maps a tool name to one handler. Any handler failure becomes an error payload,
@@ -16,6 +19,7 @@ class ToolRouter(handlers: List<ToolHandler>) {
         if (handler == null) {
             val response = ToolResponse.error(request.requestId, "Unknown tool: ${request.tool}")
             ActivityLog.logTool(request.tool, request.requestId, response.data)
+            SystemAuditManager.recordTool(request.tool, request.requestId, "error", request.params)
             return response
         }
         val response = try {
@@ -27,6 +31,8 @@ class ToolRouter(handlers: List<ToolHandler>) {
             ToolResponse.error(request.requestId, e.message ?: "Tool failed")
         }
         ActivityLog.logTool(request.tool, request.requestId, response.data)
+        val status = response.data["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
+        SystemAuditManager.recordTool(request.tool, request.requestId, status, request.params)
         return response
     }
 }

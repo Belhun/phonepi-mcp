@@ -15,6 +15,7 @@ Phone MCP enables you to:
 - Monitor battery status
 - Set timers and reminders
 - Find your phone with audio alerts
+- Audit volume, audio routing, DND, and PhonePi actions ([docs/AUDITOR.md](docs/AUDITOR.md))
 
 ## Security
 Security is a high concern. Here are a few aspects taken into account around security:

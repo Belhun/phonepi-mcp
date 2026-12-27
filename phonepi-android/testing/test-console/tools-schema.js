@@ -17,6 +17,18 @@ const TOOLS = [
     fields: [],
   },
   {
+    id: "get_audit_log",
+    label: "Audit log",
+    group: "Device",
+    description: "Read recent Auditor events. Optional since, category, source, and limit.",
+    fields: [
+      { key: "since", label: "Since (epoch ms)", type: "number", default: "" },
+      { key: "category", label: "Category", type: "text", default: "" },
+      { key: "source", label: "Source", type: "text", default: "" },
+      { key: "limit", label: "Limit", type: "number", default: 50 },
+    ],
+  },
+  {
     id: "copy_to_clipboard",
     label: "Copy to clipboard",
     group: "Device",

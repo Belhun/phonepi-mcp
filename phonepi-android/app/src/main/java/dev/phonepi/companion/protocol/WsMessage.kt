@@ -1,6 +1,7 @@
 package dev.phonepi.companion.protocol
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -27,6 +28,9 @@ sealed interface WsMessage {
     /** Server-side protocol error (for example malformed JSON we sent). */
     data class ServerError(val error: String) : WsMessage
 
+    /** Server persisted these audit event ids. */
+    data class AuditAck(val ids: List<String>) : WsMessage
+
     /** Any other or unparseable frame. Ignored by the message loop. */
     data class Unknown(val type: String) : WsMessage
 
@@ -44,6 +48,10 @@ sealed interface WsMessage {
                     params = (obj["params"] as? JsonObject) ?: EMPTY,
                 )
                 "error" -> ServerError(obj["error"]?.jsonPrimitive?.contentOrNull ?: "unknown error")
+                "audit_ack" -> AuditAck(
+                    ids = (obj["ids"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        ?: emptyList(),
+                )
                 else -> Unknown(obj["type"]?.jsonPrimitive?.contentOrNull ?: "none")
             }
         }
