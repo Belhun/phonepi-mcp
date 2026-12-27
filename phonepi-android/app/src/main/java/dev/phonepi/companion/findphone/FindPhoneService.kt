@@ -18,6 +18,8 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dev.phonepi.companion.R
+import dev.phonepi.companion.audit.PhonePiAudioWriteTracker
+import dev.phonepi.companion.audit.SystemAuditManager
 import dev.phonepi.companion.ui.FindPhoneDismissActivity
 import dev.phonepi.companion.util.NotificationHelper
 
@@ -50,6 +52,12 @@ class FindPhoneService : Service() {
         stopPlayback()
         this.sessionId = sessionId
         FindPhoneSession.markStarted(sessionId)
+        PhonePiAudioWriteTracker.noteWrite("find_phone", "alarm")
+        SystemAuditManager.recordPhonePiAction(
+            action = "local_trigger",
+            stream = "find_phone",
+            newValue = "started",
+        )
 
         acquireWakeLock()
         startVibration()
@@ -149,6 +157,12 @@ class FindPhoneService : Service() {
             return
         }
         FindPhoneSession.markStopped(requestedSessionId ?: sessionId)
+        PhonePiAudioWriteTracker.noteWrite("find_phone_stop", "alarm")
+        SystemAuditManager.recordPhonePiAction(
+            action = "local_trigger",
+            stream = "find_phone",
+            newValue = "stopped",
+        )
         stopPlayback()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()

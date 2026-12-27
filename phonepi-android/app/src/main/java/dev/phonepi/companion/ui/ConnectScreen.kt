@@ -35,7 +35,7 @@ import dev.phonepi.companion.connection.ConnectionState
 import dev.phonepi.companion.connection.SetupBus
 
 @Composable
-fun ConnectScreen() {
+fun ConnectScreen(onOpenAuditor: () -> Unit = {}) {
     val context = LocalContext.current
     val state by ConnectionController.state.collectAsState()
     val setup by SetupBus.pending.collectAsState()
@@ -140,6 +140,9 @@ fun ConnectScreen() {
                 port = ConnectionPrefs.DEFAULT_PORT.toString()
             }) {
                 Text("Forget saved host")
+            }
+            OutlinedButton(onClick = onOpenAuditor) {
+                Text("Open Auditor")
             }
         }
 

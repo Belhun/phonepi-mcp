@@ -7,6 +7,10 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import dev.phonepi.companion.connection.SetupBus
 import dev.phonepi.companion.connection.SetupLink
@@ -19,7 +23,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    ConnectScreen()
+                    var showAuditor by remember { mutableStateOf(false) }
+                    if (showAuditor) {
+                        AuditorScreen(onBack = { showAuditor = false })
+                    } else {
+                        ConnectScreen(onOpenAuditor = { showAuditor = true })
+                    }
                 }
             }
         }

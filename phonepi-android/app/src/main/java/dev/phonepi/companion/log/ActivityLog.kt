@@ -70,6 +70,7 @@ object ActivityLog {
     }
 
     private fun summarizeSuccess(tool: String, data: JsonObject): String = when (tool) {
+        "get_audit_log" -> "Audit events: ${data["count"]?.jsonPrimitive?.contentOrNull ?: "?"}"
         "get_battery_level" -> {
             val level = data["level"]?.jsonPrimitive?.contentOrNull ?: "?"
             val charging = data["isCharging"]?.jsonPrimitive?.contentOrNull ?: "?"

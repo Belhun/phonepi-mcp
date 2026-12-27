@@ -1,9 +1,12 @@
 package dev.phonepi.companion.connection
 
 import android.util.Log
+import dev.phonepi.companion.audit.SystemAuditManager
 import dev.phonepi.companion.protocol.ToolRouter
 import dev.phonepi.companion.protocol.WsMessage
 import dev.phonepi.companion.log.ActivityLog
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -56,6 +59,12 @@ class WebSocketManager(
         manualClose = true
         socket?.close(1000, "client disconnect")
         socket = null
+        SystemAuditManager.setSyncSender(null)
+        SystemAuditManager.recordPhonePiAction(
+            action = "connection",
+            stream = "websocket",
+            newValue = "manual_disconnect",
+        )
         ConnectionController.update(ConnectionState.Disconnected)
     }
 
@@ -67,6 +76,12 @@ class WebSocketManager(
         this.lastUrl = target.url
         Log.i(TAG, "opening $lastUrl (sni=${target.host})")
         ActivityLog.logConnection("Connecting", lastUrl, "info")
+        SystemAuditManager.recordPhonePiAction(
+            action = "connection",
+            stream = "websocket",
+            newValue = "connecting",
+            details = buildJsonObject { put("url", lastUrl) },
+        )
         val request = Request.Builder().url(target.url).build()
         socket = client.newWebSocket(request, listener)
     }
@@ -76,6 +91,12 @@ class WebSocketManager(
             attempt = 0
             Log.i(TAG, "connected to $lastUrl")
             ActivityLog.logConnection("Connected", lastUrl, "success")
+            SystemAuditManager.recordPhonePiAction(
+                action = "connection",
+                stream = "websocket",
+                newValue = "connected",
+            )
+            SystemAuditManager.setSyncSender { payload -> webSocket.send(payload) }
             onConnected(host, port, wsToken)
             ConnectionController.update(ConnectionState.Connected)
         }
@@ -100,12 +121,29 @@ class WebSocketManager(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             Log.i(TAG, "closed: $code $reason")
             ActivityLog.logConnection("Disconnected", "code=$code $reason", "info")
+            SystemAuditManager.setSyncSender(null)
+            SystemAuditManager.recordPhonePiAction(
+                action = "connection",
+                stream = "websocket",
+                newValue = "disconnected",
+                details = buildJsonObject {
+                    put("code", code)
+                    put("reason", reason)
+                },
+            )
             if (!manualClose) scheduleReconnect()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             Log.w(TAG, "failure: ${t.message}")
             ActivityLog.logConnection("Connection failed", t.message ?: "unknown", "error")
+            SystemAuditManager.setSyncSender(null)
+            SystemAuditManager.recordPhonePiAction(
+                action = "connection",
+                stream = "websocket",
+                newValue = "failed",
+                details = buildJsonObject { put("error", t.message ?: "unknown") },
+            )
             if (!manualClose) scheduleReconnect()
         }
     }
