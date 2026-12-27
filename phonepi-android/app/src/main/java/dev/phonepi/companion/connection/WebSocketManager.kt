@@ -57,9 +57,10 @@ class WebSocketManager(
 
     fun disconnect() {
         manualClose = true
+        val closing = socket
         socket?.close(1000, "client disconnect")
         socket = null
-        SystemAuditManager.setSyncSender(null)
+        if (closing != null) SystemAuditManager.clearSyncSender(closing)
         SystemAuditManager.recordPhonePiAction(
             action = "connection",
             stream = "websocket",
@@ -80,7 +81,7 @@ class WebSocketManager(
             action = "connection",
             stream = "websocket",
             newValue = "connecting",
-            details = buildJsonObject { put("url", lastUrl) },
+            details = buildJsonObject { put("url", auditSafeUrl(lastUrl)) },
         )
         val request = Request.Builder().url(target.url).build()
         socket = client.newWebSocket(request, listener)
@@ -96,7 +97,7 @@ class WebSocketManager(
                 stream = "websocket",
                 newValue = "connected",
             )
-            SystemAuditManager.setSyncSender { payload -> webSocket.send(payload) }
+            SystemAuditManager.setSyncSender(webSocket) { payload -> webSocket.send(payload) }
             onConnected(host, port, wsToken)
             ConnectionController.update(ConnectionState.Connected)
         }
@@ -110,6 +111,7 @@ class WebSocketManager(
                     Log.d(TAG, "tool ${msg.tool} -> ${msg.requestId}")
                 }
                 is WsMessage.ServerError -> Log.w(TAG, "server error: ${msg.error}")
+                is WsMessage.AuditAck -> SystemAuditManager.onAuditAck(msg.ids)
                 is WsMessage.Unknown -> Log.v(TAG, "ignored frame type=${msg.type}")
             }
         }
@@ -121,7 +123,7 @@ class WebSocketManager(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             Log.i(TAG, "closed: $code $reason")
             ActivityLog.logConnection("Disconnected", "code=$code $reason", "info")
-            SystemAuditManager.setSyncSender(null)
+            SystemAuditManager.clearSyncSender(webSocket)
             SystemAuditManager.recordPhonePiAction(
                 action = "connection",
                 stream = "websocket",
@@ -137,7 +139,7 @@ class WebSocketManager(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             Log.w(TAG, "failure: ${t.message}")
             ActivityLog.logConnection("Connection failed", t.message ?: "unknown", "error")
-            SystemAuditManager.setSyncSender(null)
+            SystemAuditManager.clearSyncSender(webSocket)
             SystemAuditManager.recordPhonePiAction(
                 action = "connection",
                 stream = "websocket",
@@ -161,4 +163,6 @@ class WebSocketManager(
             if (!manualClose) open()
         }
     }
+
+    private fun auditSafeUrl(url: String): String = url.substringBefore("?")
 }

@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -44,6 +46,8 @@ object SystemAuditManager {
     private lateinit var monitors: List<AuditMonitor>
     private lateinit var selfMonitor: PhonePiSelfActionMonitor
     private var syncJob: Job? = null
+    private val flushMutex = Mutex()
+    @Volatile private var syncOwner: Any? = null
     @Volatile private var syncSender: ((String) -> Boolean)? = null
 
     @Synchronized
@@ -61,6 +65,7 @@ object SystemAuditManager {
         )
         initialized = true
         publishMonitorState()
+        scope.launch { store.prune() }
     }
 
     @Synchronized
@@ -122,15 +127,25 @@ object SystemAuditManager {
     fun setMonitorEnabled(id: String, enabled: Boolean) {
         if (!initialized) return
         val monitor = monitors.firstOrNull { it.id == id } ?: return
+        val disablingSelf = id == AuditMonitorId.PHONEPI_SELF_ACTION && !enabled
+        if (disablingSelf) {
+            recordPhonePiAction(
+                action = "auditor_toggle",
+                stream = id,
+                newValue = "off",
+            )
+        }
         prefs.setEnabled(id, enabled)
         if (activeHolds > 0) {
             if (enabled) monitor.start() else monitor.stop()
         }
-        recordPhonePiAction(
-            action = "auditor_toggle",
-            stream = id,
-            newValue = if (enabled) "on" else "off",
-        )
+        if (!disablingSelf) {
+            recordPhonePiAction(
+                action = "auditor_toggle",
+                stream = id,
+                newValue = if (enabled) "on" else "off",
+            )
+        }
         publishMonitorState()
     }
 
@@ -167,9 +182,24 @@ object SystemAuditManager {
         )
     }
 
-    fun setSyncSender(sender: ((String) -> Boolean)?) {
+    @Synchronized
+    fun setSyncSender(owner: Any, sender: (String) -> Boolean) {
+        syncOwner = owner
         syncSender = sender
-        if (sender != null) scope.launch { flushUnsynced() }
+        scope.launch { flushUnsynced() }
+    }
+
+    @Synchronized
+    fun clearSyncSender(owner: Any) {
+        if (syncOwner === owner) {
+            syncOwner = null
+            syncSender = null
+        }
+    }
+
+    fun onAuditAck(ids: List<String>) {
+        if (!initialized || ids.isEmpty()) return
+        scope.launch { store.markSynced(ids) }
     }
 
     fun usageAccessGranted(): Boolean =
@@ -207,17 +237,15 @@ object SystemAuditManager {
         }
     }
 
-    private suspend fun flushUnsynced() {
-        val sender = syncSender ?: return
+    private suspend fun flushUnsynced() = flushMutex.withLock {
+        val sender = syncSender ?: return@withLock
         val batch = store.unsynced(SYNC_BATCH)
-        if (batch.isEmpty()) return
+        if (batch.isEmpty()) return@withLock
         val payload = buildJsonObject {
             put("type", "audit_events")
-            put("events", JsonArray(batch.map { it.copy(syncedToServer = true).toJsonObject() }))
+            put("events", JsonArray(batch.map { it.toJsonObject() }))
         }.toString()
-        if (sender(payload)) {
-            store.markSynced(batch.map { it.id })
-        }
+        sender(payload)
     }
 
     private fun publishMonitorState() {

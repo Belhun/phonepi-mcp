@@ -11,7 +11,7 @@ import {
   queryPhoneAuditLog,
   redactValue,
   serverAuditPath,
-} from "./audit-log.ts";
+} from "./audit-log.js";
 
 function withTempDir(fn: () => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phonepi-audit-"));
@@ -38,10 +38,17 @@ test("redactValue strips secrets and binary blobs", () => {
     wsToken: "super-secret",
     nested: { authorization: "Bearer abc", imageData: "data:image/png;base64,AAAA" },
     photo: "data:image/jpeg;base64,bbbb",
+    note: "Authorization: Bearer audit-example",
+    longPhoto: `data:image/png;base64,${"A".repeat(600)}`,
+    detailsJson: JSON.stringify({ token: "abc", stream: "music" }),
   }) as Record<string, unknown>;
   assert.equal(redacted.wsToken, "[redacted]");
   assert.equal((redacted.nested as Record<string, unknown>).authorization, "[redacted]");
   assert.equal(redacted.photo, "[binary]");
+  assert.equal(redacted.longPhoto, "[binary]");
+  assert.equal(String(redacted.note).includes("audit-example"), false);
+  assert.equal(String(redacted.detailsJson).includes("abc"), false);
+  JSON.parse(String(redacted.detailsJson));
 });
 
 test("server and phone logs append JSONL with owner-only mode", () => {
@@ -80,5 +87,21 @@ test("queryPhoneAuditLog filters by since, category, and source", () => {
     const rows = queryPhoneAuditLog({ since: 15, category: "volume", source: "external_or_system", limit: 10 });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].id, "c");
+  });
+});
+
+test("appendPhoneAuditEvents deduplicates by id and returns persisted ids", () => {
+  withTempDir(() => {
+    const first = appendPhoneAuditEvents([
+      { id: "evt-1", timestampMs: 1, category: "volume", source: "phonepi", action: "volume_changed" },
+    ]);
+    const second = appendPhoneAuditEvents([
+      { id: "evt-1", timestampMs: 1, category: "volume", source: "phonepi", action: "volume_changed" },
+      { id: "evt-2", timestampMs: 2, category: "volume", source: "phonepi", action: "volume_changed" },
+    ]);
+    assert.deepEqual(first, ["evt-1"]);
+    assert.deepEqual(second, ["evt-1", "evt-2"]);
+    const lines = fs.readFileSync(phoneAuditPath(), "utf8").trim().split("\n");
+    assert.equal(lines.length, 2);
   });
 });

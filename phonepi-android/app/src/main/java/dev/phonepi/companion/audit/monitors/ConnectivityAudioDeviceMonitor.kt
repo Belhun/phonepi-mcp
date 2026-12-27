@@ -82,7 +82,8 @@ class ConnectivityAudioDeviceMonitor(
     private fun onBluetooth(intent: Intent, action: String) {
         val device = bluetoothDevice(intent)
         val name = deviceName(device)
-        val fingerprint = "$action:$name"
+        val identity = deviceIdentity(device)
+        val fingerprint = "$action:$identity:$name"
         if (!debouncer.shouldEmit(fingerprint)) return
         emitEvent(
             action = action,
@@ -154,6 +155,16 @@ class ConnectivityAudioDeviceMonitor(
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
         }
+
+    private fun deviceIdentity(device: BluetoothDevice?): String {
+        if (device == null) return "unknown"
+        if (!hasBluetoothConnect()) return "unknown"
+        return try {
+            device.address?.hashCode()?.toString() ?: "unknown"
+        } catch (_: SecurityException) {
+            "unknown"
+        }
+    }
 
     private fun deviceName(device: BluetoothDevice?): String {
         if (device == null) return "bluetooth_device"

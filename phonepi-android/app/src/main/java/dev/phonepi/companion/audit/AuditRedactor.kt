@@ -23,12 +23,18 @@ private val SENSITIVE_VALUE_KEYS = setOf(
     "note",
 )
 
+private val CREDENTIAL_PATTERNS = listOf(
+    Regex("""(?i)(bearer\s+)[A-Za-z0-9._\-+=/]+"""),
+    Regex("""(?i)(authorization\s*[:=]\s*).+"""),
+    Regex("""(?i)([?&](?:token|access_token|ws_token|api[_-]?key|password)=)[^&\s]+"""),
+)
+
 /** Strip secrets and clip bulky fields before an event is stored or synced. */
 object AuditRedactor {
     const val MAX_STRING = 240
 
     fun redactJson(raw: String): String {
-        val parsed = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return clip(raw)
+        val parsed = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return scrubAndClip(raw)
         return redactElement(parsed).toString()
     }
 
@@ -39,6 +45,20 @@ object AuditRedactor {
 
     fun clip(value: String, max: Int = MAX_STRING): String =
         if (value.length <= max) value else value.take(max) + "…"
+
+    fun scrubAndClip(value: String, max: Int = MAX_STRING): String =
+        clip(scrubCredentials(value), max)
+
+    fun scrubCredentials(value: String): String {
+        var next = value
+        for (pattern in CREDENTIAL_PATTERNS) {
+            next = pattern.replace(next) { match ->
+                val prefix = match.groups[1]?.value ?: ""
+                "$prefix[redacted]"
+            }
+        }
+        return next
+    }
 
     private fun redactElement(element: JsonElement, key: String? = null): JsonElement {
         if (key != null && SENSITIVE_KEY.containsMatchIn(key)) {
@@ -52,11 +72,11 @@ object AuditRedactor {
             is JsonPrimitive -> {
                 if (!element.isString) return element
                 val text = element.content
-                if (key != null && key.lowercase() in SENSITIVE_VALUE_KEYS) {
-                    JsonPrimitive(clip(text, 80))
-                } else {
-                    JsonPrimitive(clip(text))
+                if (text.startsWith("data:") && text.contains(";base64,")) {
+                    return JsonPrimitive("[binary]")
                 }
+                val max = if (key != null && key.lowercase() in SENSITIVE_VALUE_KEYS) 80 else MAX_STRING
+                JsonPrimitive(scrubAndClip(text, max))
             }
             JsonNull -> JsonNull
         }

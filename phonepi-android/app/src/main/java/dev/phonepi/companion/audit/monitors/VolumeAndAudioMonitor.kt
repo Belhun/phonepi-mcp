@@ -15,7 +15,6 @@ import android.os.Handler
 import android.os.Looper
 import dev.phonepi.companion.audit.AudioContextSnapshot
 import dev.phonepi.companion.audit.AuditCategory
-import dev.phonepi.companion.audit.AuditDebouncer
 import dev.phonepi.companion.audit.AuditEvent
 import dev.phonepi.companion.audit.AuditLabels
 import dev.phonepi.companion.audit.AuditMonitor
@@ -40,7 +39,6 @@ class VolumeAndAudioMonitor(
     private val audio = appContext.getSystemService(AudioManager::class.java)
     private val notifications = appContext.getSystemService(NotificationManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
-    private val debouncer = AuditDebouncer()
 
     override val id = AuditMonitorId.VOLUME_AND_AUDIO
     override val title = "Volume and audio"
@@ -90,6 +88,7 @@ class VolumeAndAudioMonitor(
     }
 
     private var modeListener: AudioManager.OnModeChangedListener? = null
+    private var communicationListener: AudioManager.OnCommunicationDeviceChangedListener? = null
 
     override fun start() {
         if (isRunning) return
@@ -107,6 +106,11 @@ class VolumeAndAudioMonitor(
             val listener = AudioManager.OnModeChangedListener { mode -> onMode(mode) }
             modeListener = listener
             audio?.addOnModeChangedListener(appContext.mainExecutor, listener)
+            val commListener = AudioManager.OnCommunicationDeviceChangedListener {
+                onRouting("route_changed")
+            }
+            communicationListener = commListener
+            audio?.addOnCommunicationDeviceChangedListener(appContext.mainExecutor, commListener)
         }
         isRunning = true
     }
@@ -119,8 +123,10 @@ class VolumeAndAudioMonitor(
         audio?.unregisterAudioRecordingCallback(recordingCallback)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             modeListener?.let { audio?.removeOnModeChangedListener(it) }
+            communicationListener?.let { audio?.removeOnCommunicationDeviceChangedListener(it) }
         }
         modeListener = null
+        communicationListener = null
         isRunning = false
     }
 
@@ -133,8 +139,8 @@ class VolumeAndAudioMonitor(
         lastFilter = notifications?.currentInterruptionFilter
         lastMode = manager.mode
         lastRouting = routingFingerprint()
-        lastPlayback = playbackFingerprint(emptyList())
-        lastRecording = recordingFingerprint(emptyList())
+        lastPlayback = playbackFingerprint(manager.activePlaybackConfigurations)
+        lastRecording = recordingFingerprint(manager.activeRecordingConfigurations)
     }
 
     private fun onVolume(intent: Intent) {
@@ -206,7 +212,6 @@ class VolumeAndAudioMonitor(
     private fun onRouting(reason: String) {
         val fingerprint = routingFingerprint()
         if (fingerprint == lastRouting) return
-        if (!debouncer.shouldEmit("routing:$fingerprint")) return
         val previous = lastRouting
         lastRouting = fingerprint
         emitChange(
@@ -221,7 +226,6 @@ class VolumeAndAudioMonitor(
     private fun onPlayback(configs: List<AudioPlaybackConfiguration>) {
         val fingerprint = playbackFingerprint(configs)
         if (fingerprint == lastPlayback) return
-        if (!debouncer.shouldEmit("playback:$fingerprint")) return
         val previous = lastPlayback
         lastPlayback = fingerprint
         emitChange(
@@ -236,7 +240,6 @@ class VolumeAndAudioMonitor(
     private fun onRecording(configs: List<AudioRecordingConfiguration>) {
         val fingerprint = recordingFingerprint(configs)
         if (fingerprint == lastRecording) return
-        if (!debouncer.shouldEmit("recording:$fingerprint")) return
         val previous = lastRecording
         lastRecording = fingerprint
         emitChange(
@@ -285,7 +288,13 @@ class VolumeAndAudioMonitor(
             .map { AuditLabels.deviceType(it.type) }
             .distinct()
             .sorted()
-        return outputs.joinToString("+").ifEmpty { "none" }
+        val connected = outputs.joinToString("+").ifEmpty { "none" }
+        val selected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            manager.communicationDevice?.let { AuditLabels.deviceType(it.type) }
+        } else {
+            null
+        }
+        return if (selected != null) "$connected|$selected" else connected
     }
 
     private fun playbackFingerprint(configs: List<AudioPlaybackConfiguration>): String {

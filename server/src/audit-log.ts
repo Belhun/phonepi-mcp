@@ -48,9 +48,17 @@ export function clampAuditQuery(input: AuditQuery = {}): Required<Pick<AuditQuer
 export function redactValue(value: unknown, key?: string): unknown {
   if (key && SENSITIVE_KEY.test(key)) return "[redacted]";
   if (typeof value === "string") {
-    if (value.length > 500) return `${value.slice(0, 500)}…`;
     if (value.startsWith("data:") && value.includes(";base64,")) return "[binary]";
-    return value;
+    if (key === "detailsJson") {
+      try {
+        return JSON.stringify(redactValue(JSON.parse(value)));
+      } catch {
+        // Fall through and treat malformed details as a plain string.
+      }
+    }
+    const scrubbed = scrubCredentials(value);
+    if (scrubbed.length > 500) return `${scrubbed.slice(0, 500)}…`;
+    return scrubbed;
   }
   if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) return "[binary]";
   if (Array.isArray(value)) return value.map((item) => redactValue(item));
@@ -71,15 +79,26 @@ export function appendServerAudit(record: AuditRecord): void {
   });
 }
 
-export function appendPhoneAuditEvents(events: unknown): number {
-  if (!Array.isArray(events)) return 0;
-  let written = 0;
+export function appendPhoneAuditEvents(events: unknown): string[] {
+  if (!Array.isArray(events)) return [];
+  const persisted: string[] = [];
+  const knownIds = existingPhoneAuditIds();
   for (const event of events) {
     if (!event || typeof event !== "object") continue;
-    appendJsonl(phoneAuditPath(), redactValue(event) as AuditRecord);
-    written++;
+    const record = redactValue(event) as AuditRecord;
+    const id = typeof record.id === "string" ? record.id : "";
+    if (id && knownIds.has(id)) {
+      persisted.push(id);
+      continue;
+    }
+    if (appendJsonl(phoneAuditPath(), record)) {
+      if (id) {
+        knownIds.add(id);
+        persisted.push(id);
+      }
+    }
   }
-  return written;
+  return persisted;
 }
 
 export function queryPhoneAuditLog(query: AuditQuery = {}): AuditRecord[] {
@@ -104,16 +123,33 @@ function ensureDir(): void {
   }
 }
 
-function appendJsonl(filePath: string, record: AuditRecord): void {
+function scrubCredentials(value: string): string {
+  return value
+    .replace(/(bearer\s+)[A-Za-z0-9._\-+=/]+/gi, "$1[redacted]")
+    .replace(/(authorization\s*[:=]\s*).+$/gi, "$1[redacted]")
+    .replace(/([?&](?:token|access_token|ws_token|api[_-]?key|password)=)[^&\s]+/gi, "$1[redacted]");
+}
+
+function existingPhoneAuditIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const row of readJsonlFamily(phoneAuditPath())) {
+    if (typeof row.id === "string" && row.id) ids.add(row.id);
+  }
+  return ids;
+}
+
+function appendJsonl(filePath: string, record: AuditRecord): boolean {
   try {
     ensureDir();
     rotateIfNeeded(filePath);
     fs.appendFileSync(filePath, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
     fs.chmodSync(filePath, 0o600);
+    return true;
   } catch (error) {
     console.error(
       `[audit] Failed to append ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
     );
+    return false;
   }
 }
 

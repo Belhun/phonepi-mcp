@@ -327,13 +327,22 @@ class PhonePiMCPServer {
       if (message.type === "pong") {
         this.lastPing = Date.now();
       } else if (message.type === "audit_events") {
-        const written = appendPhoneAuditEvents(message.events);
+        const ids = appendPhoneAuditEvents(message.events);
         appendServerAudit({
           category: "phonepi_action",
           action: "phone_audit_sync",
           source: "phonepi",
-          details: { count: written },
+          details: { count: ids.length },
         });
+        try {
+          ws.send(JSON.stringify({ type: "audit_ack", ids }));
+        } catch (error) {
+          console.error(
+            `[WebSocket] Failed to ack audit events: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       } else if (message.type === "response") {
         if (!message.requestId) {
           console.error(
@@ -1472,6 +1481,19 @@ class PhonePiMCPServer {
               source: args.source,
               limit: args.limit,
             });
+            const phoneStatus =
+              phoneResult &&
+              typeof phoneResult === "object" &&
+              "status" in phoneResult
+                ? String((phoneResult as { status?: unknown }).status)
+                : "";
+            if (phoneStatus === "error") {
+              throw new Error(
+                typeof (phoneResult as { error?: unknown }).error === "string"
+                  ? String((phoneResult as { error?: unknown }).error)
+                  : "Phone audit query failed",
+              );
+            }
             return {
               content: [{ type: "text", text: JSON.stringify(phoneResult, null, 2) }],
             };

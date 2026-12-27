@@ -52,7 +52,7 @@ class FindPhoneService : Service() {
         stopPlayback()
         this.sessionId = sessionId
         FindPhoneSession.markStarted(sessionId)
-        PhonePiAudioWriteTracker.noteWrite("find_phone", "alarm")
+        PhonePiAudioWriteTracker.noteWrite("find_phone", "playback")
         SystemAuditManager.recordPhonePiAction(
             action = "local_trigger",
             stream = "find_phone",
@@ -157,7 +157,7 @@ class FindPhoneService : Service() {
             return
         }
         FindPhoneSession.markStopped(requestedSessionId ?: sessionId)
-        PhonePiAudioWriteTracker.noteWrite("find_phone_stop", "alarm")
+        PhonePiAudioWriteTracker.noteWrite("find_phone_stop", "playback")
         SystemAuditManager.recordPhonePiAction(
             action = "local_trigger",
             stream = "find_phone",

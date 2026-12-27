@@ -70,6 +70,19 @@ class AuditLogicTest {
         assertTrue(redacted.contains("[redacted]"))
         assertFalse(redacted.contains("abc"))
         assertTrue(redacted.contains("…") || redacted.length < 160)
+        val credential = AuditRedactor.redactJson(
+            """{"text":"Authorization: Bearer audit-example"}""",
+        )
+        assertFalse(credential.contains("audit-example"))
+    }
+
+    @Test
+    fun debouncerResetsWhenClockMovesBackward() {
+        var now = 1_000L
+        val debouncer = AuditDebouncer(windowMs = 400L, clock = { now })
+        assertTrue(debouncer.shouldEmit("route:speaker"))
+        now = 100L
+        assertTrue(debouncer.shouldEmit("route:speaker"))
     }
 
     @Test
